@@ -22,7 +22,11 @@ export const Route = createFileRoute("/")({
   component: App,
 });
 
-type Member = "Suami" | "Istri";
+type Member = "Suami" | "Istri" | "Keluarga";
+const MEMBERS = ["Suami", "Istri", "Keluarga"] as const;
+/** Warna lencana tiap pencatat */
+const MEMBER_BG: Record<Member, string> = { Suami: "bg-suami", Istri: "bg-istri", Keluarga: "bg-keluarga" };
+const memberBg = (m: string) => MEMBER_BG[m as Member] ?? "bg-muted-foreground";
 type Kind = "Pemasukan" | "Pengeluaran";
 type Cat = string;
 type Budget = { id: number; name: string; amount: number; note?: string | undefined };
@@ -80,32 +84,82 @@ const initialGoals: Goal[] = [
   { id: 3, name: "Liburan Keluarga", target: 8000000, saved: 2000000 },
 ];
 
-/* ---------- Kartu kredit ---------- */
+/* ---------- Utang: kartu kredit & pinjaman/cicilan ---------- */
 type Remind = { on: boolean; days: number[]; time: string };
-type Card = { id: number; name: string; limit: number; bill: number; unbilled: number; dueDay: number; billSetAt: number; remind: Remind };
+type DebtKind = "kartu" | "pinjaman";
+/** Satu utang. Nama tipe tetap "Card" agar data lama (kartu kredit) tetap terbaca. */
+type Card = {
+  id: number; name: string; limit: number; bill: number; unbilled: number; dueDay: number; billSetAt: number; remind: Remind;
+  /** jenis utang; data lama tanpa kolom ini = kartu kredit */ kind?: DebtKind | undefined;
+  /** pinjaman: cicilan per bulan · kartu: rencana bayar per bulan (kosong = bayar penuh) */ installment?: number | undefined;
+  /** bunga per bulan dalam persen, mis. 1.75 */ rate?: number | undefined;
+};
+const debtKind = (c: Card): DebtKind => c.kind ?? "kartu";
+/** Kategori anggaran yang dipakai saat membayar utang ini */
+const payCatOf = (c: Card) => (debtKind(c) === "kartu" ? "Kartu Kredit" : c.name);
 const initialCards: Card[] = [
-  { id: 1, name: "Kartu Kredit BCA", limit: 25000000, bill: 4800000, unbilled: 614000, dueDay: 5, billSetAt: startToday() - 8 * DAY, remind: { on: true, days: [3, 1, 0], time: "08:00" } },
+  { id: 1, name: "Kartu Kredit BCA", limit: 25000000, bill: 4800000, unbilled: 614000, dueDay: 5, billSetAt: startToday() - 8 * DAY, remind: { on: true, days: [3, 1, 0], time: "08:00" }, rate: 1.75 },
+  { id: 2, kind: "pinjaman", name: "Cicilan Mobil", limit: 0, bill: 90000000, unbilled: 0, dueDay: 15, billSetAt: startToday() - 40 * DAY, installment: 5000000, rate: 0, remind: { on: true, days: [3, 0], time: "08:00" } },
 ];
 const clampDay = (y: number, m: number, d: number) => new Date(y, m, Math.min(d, new Date(y, m + 1, 0).getDate()));
+const addMonths = (d: Date, n: number, day: number) => clampDay(d.getFullYear(), d.getMonth() + n, day);
 /** Tanggal jatuh tempo pertama pada/sesudah ts */
 function dueAfter(ts: number, dueDay: number) {
   const s = new Date(ts); s.setHours(0, 0, 0, 0);
   const d = clampDay(s.getFullYear(), s.getMonth(), dueDay);
   return d < s ? clampDay(s.getFullYear(), s.getMonth() + 1, dueDay) : d;
 }
-function cardStatus(c: Card, txs: Tx[], now = Date.now()) {
-  const payments = txs.filter((t) => t.cardId === c.id && t.kind === "Pengeluaran" && t.ts >= c.billSetAt).sort((a, b) => b.ts - a.ts);
-  const paid = payments.reduce((s, t) => s + t.amount, 0);
-  const sisa = Math.max(0, c.bill - paid);
-  const due = dueAfter(c.billSetAt, c.dueDay);
-  const t0 = new Date(now); t0.setHours(0, 0, 0, 0);
-  const daysLeft = Math.round((due.getTime() - t0.getTime()) / DAY);
-  // belanja pakai kartu sejak tagihan terakhir = pemakaian baru (belum ditagih)
-  const purchases = txs.filter((t) => t.viaCard === c.id && t.ts >= c.billSetAt).sort((a, b) => b.ts - a.ts);
-  const unbilledTotal = c.unbilled + purchases.reduce((s, t) => s + t.amount, 0);
-  const sisaLimit = Math.max(0, c.limit - sisa - unbilledTotal);
-  return { payments, paid, sisa, due, daysLeft, sisaLimit, purchases, unbilledTotal };
+/** Simulasi pelunasan: berapa kali bayar & total bunga bila rutin bayar `pay` per bulan */
+function simulatePayoff(balance: number, pay: number, ratePct: number) {
+  const r = Math.max(0, ratePct) / 100;
+  if (balance <= 0) return { months: 0, interest: 0, never: false };
+  if (pay <= 0 || pay <= balance * r) return { months: Infinity, interest: Infinity, never: true };
+  let b = balance, m = 0, interest = 0;
+  while (b > 0.5 && m < 600) { const i = b * r; interest += i; b = b + i - pay; m++; }
+  return m >= 600 ? { months: Infinity, interest: Infinity, never: true } : { months: m, interest, never: false };
 }
+function debtStatus(c: Card, txs: Tx[], now = Date.now()) {
+  const kind = debtKind(c);
+  const t0 = new Date(now); t0.setHours(0, 0, 0, 0);
+  const mine = txs.filter((t) => t.cardId === c.id && t.kind === "Pengeluaran");
+  const payments = mine.filter((t) => t.ts >= c.billSetAt).sort((a, b) => b.ts - a.ts);
+  const paid = payments.reduce((s, t) => s + t.amount, 0);
+  // kartu: belanja pakai kartu sejak tagihan terakhir = pemakaian baru (belum ditagih)
+  const purchases = kind === "kartu" ? txs.filter((t) => t.viaCard === c.id && t.ts >= c.billSetAt).sort((a, b) => b.ts - a.ts) : [];
+  const unbilledTotal = kind === "kartu" ? c.unbilled + purchases.reduce((s, t) => s + t.amount, 0) : 0;
+  let sisa: number, due: Date, total: number;
+  if (kind === "kartu") {
+    sisa = Math.max(0, c.bill - paid);           // tagihan yang harus dibayar sekarang
+    due = dueAfter(c.billSetAt, c.dueDay);
+    total = sisa + unbilledTotal;                 // seluruh utang di kartu
+  } else {
+    total = Math.max(0, c.bill - paid);           // sisa utang pinjaman
+    due = dueAfter(now, c.dueDay);
+    const prev = clampDay(due.getFullYear(), due.getMonth() - 1, c.dueDay);
+    const paidPeriod = payments.filter((t) => t.ts >= prev.getTime() + DAY).reduce((s, t) => s + t.amount, 0);
+    sisa = total <= 0 ? 0 : Math.max(0, Math.min(c.installment || total, total) - paidPeriod);
+  }
+  const daysLeft = Math.round((due.getTime() - t0.getTime()) / DAY);
+  const sisaLimit = kind === "kartu" ? Math.max(0, c.limit - total) : 0;
+  // rencana bayar per bulan: cicilan / rencana kartu / rata-rata bayar 3 bulan terakhir / bayar penuh
+  const recent = mine.filter((t) => t.ts >= now - 91 * DAY);
+  const recentMonths = new Set(recent.map((t) => { const d = new Date(t.ts); return d.getFullYear() * 12 + d.getMonth(); })).size;
+  const recentAvg = recentMonths ? recent.reduce((s, t) => s + t.amount, 0) / recentMonths : 0;
+  const plan = c.installment || (kind === "kartu" ? recentAvg || total : 0);
+  const planSource: "cicilan" | "rencana" | "rata-rata" | "penuh" | "kosong" =
+    c.installment ? (kind === "kartu" ? "rencana" : "cicilan") : kind === "kartu" ? (recentAvg ? "rata-rata" : "penuh") : "kosong";
+  const sim = simulatePayoff(total, plan, c.rate ?? 0);
+  const firstDue = sisa > 0 ? due : addMonths(due, 1, c.dueDay);
+  const payoff = sim.never || sim.months === 0 ? null : addMonths(firstDue, sim.months - 1, c.dueDay);
+  return { kind, payments, paid, sisa, due, daysLeft, sisaLimit, purchases, unbilledTotal, total, plan, planSource, sim, payoff, firstDue };
+}
+type DebtSt = ReturnType<typeof debtStatus>;
+const statusText = (st: DebtSt) =>
+  st.total <= 0 ? "Lunas 🎉"
+  : st.sisa <= 0 ? (st.kind === "kartu" ? "Tagihan lunas" : "Bulan ini sudah dibayar")
+  : st.daysLeft < 0 ? `Terlambat ${-st.daysLeft} hari` : st.daysLeft === 0 ? "Jatuh tempo hari ini" : `${st.daysLeft} hari lagi`;
+const monthYear = (d: Date) => d.toLocaleDateString("id-ID", { month: "long", year: "numeric" });
+const monthsText = (n: number) => (n < 12 ? `${n} bulan` : `${Math.floor(n / 12)} thn${n % 12 ? ` ${n % 12} bln` : ""}`);
 
 /* ---------- Aturan integrasi transaksi ---------- */
 /** Pemasukan sungguhan (bukan penarikan tabungan) */
@@ -115,8 +169,6 @@ const isSpend = (t: Tx) => t.kind === "Pengeluaran" && t.viaCard == null && t.go
 /** Pengaruh ke saldo kas: belanja pakai kartu tidak mengurangi kas */
 const cashDelta = (t: Tx) => (t.viaCard != null ? 0 : t.kind === "Pemasukan" ? t.amount : -t.amount);
 const goalSaved = (g: Goal, txs: Tx[]) => g.saved + txs.filter((t) => t.goalId === g.id).reduce((s, t) => s + (t.kind === "Pengeluaran" ? t.amount : -t.amount), 0);
-const dueText = (sisa: number, daysLeft: number) =>
-  sisa <= 0 ? "Lunas" : daysLeft < 0 ? `Terlambat ${-daysLeft} hari` : daysLeft === 0 ? "Jatuh tempo hari ini" : `${daysLeft} hari lagi`;
 const parseTime = (s: string) => { const [h, m] = s.split(":").map(Number); return [h ?? 8, m ?? 0] as const; };
 
 /* ---------- Penyimpanan lokal (data tidak hilang saat refresh) ---------- */
@@ -707,7 +759,7 @@ function Index() {
       const now = new Date();
       for (const c of cards) {
         if (!c.remind.on) continue;
-        const st = cardStatus(c, txs);
+        const st = debtStatus(c, txs);
         if (st.sisa <= 0) continue;
         const [h, m] = parseTime(c.remind.time);
         const at = new Date(); at.setHours(h, m, 0, 0);
@@ -716,15 +768,15 @@ function Index() {
         const key = `dk-notif-${c.id}-${st.due.getTime()}-${now.toDateString()}`;
         if (store.get(key)) continue;
         store.set(key, "1");
-        const msg = `${c.name}: sisa tagihan ${rp(st.sisa)} · ${dueText(st.sisa, st.daysLeft)} (${fmtFull(st.due.getTime())})`;
-        setAlarm(msg); beep(); notify("⏰ Pengingat bayar kartu kredit", msg);
+        const msg = `${c.name}: ${st.kind === "kartu" ? "tagihan" : "cicilan"} ${rp(st.sisa)} · ${statusText(st)} (${fmtFull(st.due.getTime())})`;
+        setAlarm(msg); beep(); notify("⏰ Pengingat bayar utang", msg);
       }
     };
     check();
     const id = setInterval(check, 30000);
     return () => clearInterval(id);
   }, [cards, txs]);
-  const dueSoon = cards.map((c) => ({ c, st: cardStatus(c, txs) })).filter(({ st }) => st.sisa > 0 && st.daysLeft <= 7);
+  const dueSoon = cards.map((c) => ({ c, st: debtStatus(c, txs) })).filter(({ st }) => st.sisa > 0 && st.daysLeft <= 7);
 
   const shown = useMemo(() => txs.filter((t) => filter === "Semua" || t.by === filter), [txs, filter]);
   const total = (l: Tx[]) => l.reduce((s, t) => s + t.amount, 0);
@@ -737,7 +789,7 @@ function Index() {
   const balance = shown.reduce((s, t) => s + cashDelta(t), 0);
   const totalGoals = goalsView.reduce((s, g) => s + g.saved, 0);
   const recent = [...shown].sort((a, b) => b.ts - a.ts).slice(0, 30);
-  const saveNew = (t: TxInput) => { const ts = Date.now(); setTxs((p) => [{ ...t, id: ts, date: today(), ts }, ...p]); setForm(null); };
+  const saveNew = (t: TxInput) => { setTxs((p) => [{ ...t, id: Date.now(), date: fmtDate(t.ts) }, ...p]); setForm(null); };
 
   return (
     <div className="min-h-screen bg-muted/40">
@@ -753,6 +805,7 @@ function Index() {
           <div className="flex -space-x-2">
             <span className="size-9 rounded-full bg-suami text-primary-foreground grid place-items-center text-sm font-semibold ring-2 ring-background">S</span>
             <span className="size-9 rounded-full bg-istri text-primary-foreground grid place-items-center text-sm font-semibold ring-2 ring-background">I</span>
+            <span className="size-9 rounded-full bg-keluarga text-primary-foreground grid place-items-center text-sm font-semibold ring-2 ring-background">K</span>
           </div>
           </div>
         </header>
@@ -760,14 +813,14 @@ function Index() {
         <nav className="mx-5 mb-4 grid grid-cols-5 rounded-xl bg-muted p-1 text-[12px] font-medium">
           {(["beranda", "anggaran", "kartu", "tabungan", "analisis"] as const).map((t) => (
             <button key={t} onClick={() => setTab(t)} className={`rounded-lg py-2 transition ${tab === t ? "bg-background shadow-sm" : "text-muted-foreground"}`}>
-              {{ beranda: "Beranda", anggaran: "Anggaran", kartu: "Kartu", tabungan: "Tabungan", analisis: "Analisis" }[t]}
+              {{ beranda: "Beranda", anggaran: "Anggaran", kartu: "Utang", tabungan: "Tabungan", analisis: "Analisis" }[t]}
             </button>
           ))}
         </nav>
 
         {alarm && (
           <div role="alert" className="fixed top-3 left-1/2 -translate-x-1/2 z-[60] w-[calc(100%-2rem)] max-w-sm rounded-2xl border bg-background p-3 shadow-xl">
-            <p className="text-sm font-semibold">⏰ Pengingat bayar kartu kredit</p>
+            <p className="text-sm font-semibold">⏰ Pengingat bayar utang</p>
             <p className="text-xs text-muted-foreground mt-0.5">{alarm}</p>
             <div className="mt-2 flex gap-2">
               <button onClick={() => { setTab("kartu"); setAlarm(null); }} className="flex-1 rounded-xl bg-primary text-primary-foreground py-1.5 text-xs font-semibold">Lihat & Bayar</button>
@@ -779,13 +832,13 @@ function Index() {
         {tab === "beranda" ? (
           <main className="px-5 space-y-5">
             <section className="rounded-3xl bg-hero text-primary-foreground p-5 shadow-lg">
-              <p className="text-sm opacity-80">Saldo Kas {filter === "Semua" ? "Keluarga" : filter}</p>
+              <p className="text-sm opacity-80">Saldo Kas {filter === "Semua" ? "Seluruhnya" : filter}</p>
               <p className="text-3xl font-bold mt-1 tracking-tight">{rp(balance)}</p>
               <button onClick={() => setTab("tabungan")} className="text-xs opacity-90 mt-1 underline-offset-2 hover:underline">🏦 Di target tabungan: {rp(totalGoals)} ›</button>
-              <div className="mt-4 flex gap-2">
-                {(["Semua", "Suami", "Istri"] as const).map((f) => (
+              <div className="mt-4 flex flex-wrap gap-2">
+                {(["Semua", ...MEMBERS] as const).map((f) => (
                   <button key={f} onClick={() => setFilter(f)} className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${filter === f ? "bg-background text-foreground" : "bg-primary-foreground/15"}`}>
-                    {f === "Semua" ? "Semua Anggota" : f}
+                    {f === "Semua" ? "Seluruhnya" : f}
                   </button>
                 ))}
               </div>
@@ -794,10 +847,10 @@ function Index() {
             <InstallBanner />
             {dueSoon.map(({ c, st }) => (
               <button key={c.id} onClick={() => setTab("kartu")} className={`w-full text-left rounded-2xl border p-3 flex items-center gap-3 ${st.daysLeft < 0 ? "border-destructive/50 bg-destructive/5" : "border-amber-400/60 bg-amber-50 dark:bg-amber-950/20"}`}>
-                <span className="text-2xl">💳</span>
+                <span className="text-2xl">{st.kind === "kartu" ? "💳" : "🏦"}</span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-semibold truncate">{c.name} · {dueText(st.sisa, st.daysLeft)}</span>
-                  <span className="block text-xs text-muted-foreground">Sisa tagihan {rp(st.sisa)} · jatuh tempo {fmtFull(st.due.getTime())}</span>
+                  <span className="block text-sm font-semibold truncate">{c.name} · {statusText(st)}</span>
+                  <span className="block text-xs text-muted-foreground">{st.kind === "kartu" ? "Tagihan" : "Cicilan"} {rp(st.sisa)} · jatuh tempo {fmtFull(st.due.getTime())}</span>
                 </span>
                 <span className="text-xs font-semibold text-primary">Bayar ›</span>
               </button>
@@ -831,7 +884,7 @@ function Index() {
                       <p className="text-sm font-medium truncate">{t.note || t.cat}</p>
                       <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-1.5">
                         {t.cat} · {t.date}
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold text-primary-foreground ${t.by === "Suami" ? "bg-suami" : "bg-istri"}`}>{t.by}</span>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold text-primary-foreground ${memberBg(t.by)}`}>{t.by}</span>
                         <TxTags t={t} cards={cards} goals={goals} />
                       </p>
                     </div>
@@ -844,11 +897,11 @@ function Index() {
             </section>
           </main>
         ) : tab === "analisis" ? (
-          <Analysis txs={txs} budgets={budgets} goals={goalsView} />
+          <Analysis txs={txs} budgets={budgets} goals={goalsView} cards={cards} />
         ) : tab === "anggaran" ? (
           <Budgets budgets={budgets} setBudgets={setBudgets} txs={txs} cards={cards} goals={goals} onAdd={(cat) => setForm({ kind: "Pengeluaran", cat })} onEdit={setEditing} />
         ) : tab === "kartu" ? (
-          <Cards cards={cards} setCards={setCards} txs={txs} setTxs={setTxs} onAdd={(id) => setForm({ kind: "Pengeluaran", viaCard: id })} onEdit={setEditing} />
+          <Debts cards={cards} setCards={setCards} txs={txs} setTxs={setTxs} onAdd={(id) => setForm({ kind: "Pengeluaran", viaCard: id })} onEdit={setEditing} />
         ) : (
           <Goals goals={goals} setGoals={setGoals} txs={txs} setTxs={setTxs} onEdit={setEditing} />
         )}
@@ -861,7 +914,7 @@ function Index() {
         {form && <TxForm preset={form} cats={cats} cards={cards} goals={goalsView} onAddCat={addCat} onClose={() => setForm(null)} onSave={saveNew} />}
         {editing && <TxForm initial={editing} cats={cats} cards={cards} goals={goalsView} onAddCat={addCat} onClose={() => setEditing(null)}
           onDelete={() => { if (confirm("Hapus transaksi ini?")) { setTxs((p) => p.filter((x) => x.id !== editing.id)); setEditing(null); } }}
-          onSave={(t) => { setTxs((p) => p.map((x) => (x.id === editing.id ? { ...x, ...t } : x))); setEditing(null); }} />}
+          onSave={(t) => { setTxs((p) => p.map((x) => (x.id === editing.id ? { ...x, ...t, date: fmtDate(t.ts) } : x))); setEditing(null); }} />}
       </div>
     </div>
   );
@@ -875,7 +928,7 @@ function TxTags({ t, cards, goals }: { t: Tx; cards: Card[]; goals: Goal[] }) {
   return (
     <>
       {t.viaCard != null && <span className={tag}>💳 pakai {cn(t.viaCard)}</span>}
-      {t.cardId != null && <span className={tag}>💳 pelunasan {cn(t.cardId)}</span>}
+      {t.cardId != null && <span className={tag}>🏦 bayar {cn(t.cardId)}</span>}
       {t.goalId != null && <span className={tag}>🏦 {gn(t.goalId)}</span>}
       {t.photos?.length ? <span className={tag}>📎 {t.photos.length} foto</span> : null}
     </>
@@ -894,10 +947,13 @@ function Picker({ label, options, value, onChange }: { label: string; options: [
   );
 }
 
-type TxInput = Omit<Tx, "id" | "date" | "ts">;
+type TxInput = Omit<Tx, "id" | "date">;
 function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onClose, onSave }: { initial?: Tx; preset?: Partial<Tx>; onDelete?: () => void; cats: string[]; cards: Card[]; goals: Goal[]; onAddCat: (c: string) => void; onClose: () => void; onSave: (t: TxInput) => void }) {
   const base: Partial<Tx> = initial ?? preset ?? {};
-  const listFor = (k: Kind) => (k === "Pemasukan" ? ["Gaji", WITHDRAW, ...cats.filter((c) => c !== "Gaji" && c !== "Tabungan" && c !== "Kartu Kredit")] : cats);
+  const debtCats = new Set(cards.map(payCatOf));
+  const listFor = (k: Kind) => (k === "Pemasukan" ? ["Gaji", WITHDRAW, ...cats.filter((c) => c !== "Gaji" && c !== "Tabungan" && !debtCats.has(c))] : cats);
+  // Tanggal transaksi: hari ini untuk catatan baru; bisa diubah ke tanggal lain
+  const [dateStr, setDateStr] = useState(() => toInput(new Date(base.ts ?? Date.now())));
   const [amount, setAmount] = useState(base.amount ? String(base.amount) : "");
   const [kind, setKind] = useState<Kind>(base.kind ?? "Pengeluaran");
   const [cat, setCat] = useState<Cat>(base.cat ?? listFor(base.kind ?? "Pengeluaran")[0] ?? "");
@@ -933,7 +989,10 @@ function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onClo
   };
   const list = listFor(kind);
   const n = Number(amount.replace(/\D/g, ""));
-  const isPayCard = kind === "Pengeluaran" && cat === "Kartu Kredit" && cards.length > 0;
+  const payTargets = cards.filter((c) => payCatOf(c) === cat);
+  const isPayCard = kind === "Pengeluaran" && payTargets.length > 0;
+  const debtId = payTargets.some((c) => c.id === cardId) ? cardId : payTargets[0]?.id ?? null;
+  const cardsOnly = cards.filter((c) => debtKind(c) === "kartu");
   const isSaving = kind === "Pengeluaran" && cat === "Tabungan" && goals.length > 0;
   const isWithdraw = kind === "Pemasukan" && cat === WITHDRAW && goals.length > 0;
   const usesCard = kind === "Pengeluaran" && !isPayCard && !isSaving && payWith != null;
@@ -942,11 +1001,14 @@ function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onClo
   const pill = (on: boolean) => `rounded-xl border py-2 text-sm font-medium transition ${on ? "bg-primary text-primary-foreground border-primary" : ""}`;
   const submit = () => {
     if (n <= 0 || busy > 0 || !cat) return;
-    const auto = isPayCard ? `Bayar ${cardName(cardId)}` : isSaving ? `Setor ${goalName(goalId)}` : isWithdraw ? `Tarik ${goalName(goalId)}` : "";
+    // jam dipertahankan bila tanggal tidak diubah; tanggal lain dicatat pukul 12.00
+    const keepTs = base.ts != null && toInput(new Date(base.ts)) === dateStr;
+    const ts = keepTs ? (base.ts as number) : dateStr === toInput(new Date()) ? Date.now() : parseInput(dateStr) + 12 * 3600 * 1000;
+    const auto = isPayCard ? `Bayar ${cardName(debtId)}` : isSaving ? `Setor ${goalName(goalId)}` : isWithdraw ? `Tarik ${goalName(goalId)}` : "";
     onSave({
-      amount: n, kind, cat, by, note: note || auto,
+      amount: n, kind, cat, by, note: note || auto, ts,
       viaCard: usesCard ? payWith ?? undefined : undefined,
-      cardId: isPayCard ? cardId ?? undefined : undefined,
+      cardId: isPayCard ? debtId ?? undefined : undefined,
       goalId: isSaving || isWithdraw ? goalId ?? undefined : undefined,
       photos: photos.length ? photos : undefined,
     });
@@ -962,6 +1024,15 @@ function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onClo
           <span className="text-xs text-muted-foreground">Nominal</span>
           <input autoFocus inputMode="numeric" value={n ? n.toLocaleString("id-ID") : ""} onChange={(e) => setAmount(e.target.value)} placeholder="Rp 0" className="mt-1 w-full text-2xl font-bold border-b py-2 outline-hidden focus:border-primary bg-transparent" />
         </label>
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+          <label htmlFor="tx-date" className="text-xs text-muted-foreground">Tanggal</label>
+          <div className="flex gap-1.5 min-w-0">
+            <input id="tx-date" type="date" value={dateStr} onChange={(e) => setDateStr(e.target.value || toInput(new Date()))} className="flex-1 min-w-0 rounded-xl border px-3 py-2 text-sm bg-transparent" />
+            {([["Hari ini", 0], ["Kemarin", 1]] as const).map(([l, d]) => (
+              <button type="button" key={l} onClick={() => setDateStr(toInput(new Date(Date.now() - d * DAY)))} className={`shrink-0 rounded-xl border px-2 text-[11px] ${dateStr === toInput(new Date(Date.now() - d * DAY)) ? "bg-primary text-primary-foreground border-primary" : ""}`}>{l}</button>
+            ))}
+          </div>
+        </div>
         <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Catatan (opsional)" className="w-full rounded-xl border px-3 py-2 text-sm bg-transparent" />
         <div><p className="text-xs text-muted-foreground mb-1">Jenis</p>
           <div className="grid grid-cols-2 gap-2">{(["Pengeluaran", "Pemasukan"] as const).map((k) => (
@@ -974,13 +1045,13 @@ function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onClo
             <button type="button" onClick={() => { const c = newCat.trim(); if (!c) return; if (!cats.includes(c)) onAddCat(c); setCat(c); setNewCat(""); }} className="rounded-xl border px-3 text-sm font-medium">+ Tambah</button>
           </div></div>
 
-        {isPayCard && <Picker label="Kartu yang dibayar tagihannya" options={cards.map((c) => [c.id, `💳 ${c.name}`])} value={cardId} onChange={setCardId} />}
+        {isPayCard && <Picker label="Utang yang dibayar" options={payTargets.map((c) => [c.id, `${debtKind(c) === "kartu" ? "💳" : "🏦"} ${c.name}`])} value={debtId} onChange={setCardId} />}
         {(isSaving || isWithdraw) && <Picker label={isSaving ? "Masuk ke target tabungan" : "Diambil dari target tabungan"} options={goals.map((g) => [g.id, `🏦 ${g.name} · ${rp(g.saved)}`])} value={goalId} onChange={setGoalId} />}
-        {kind === "Pengeluaran" && !isPayCard && !isSaving && cards.length > 0 && (
-          <Picker label="Dibayar pakai" options={[[null, "💵 Tunai / Debit"], ...cards.map((c): [number, string] => [c.id, `💳 ${c.name}`])]} value={payWith} onChange={setPayWith} />
+        {kind === "Pengeluaran" && !isPayCard && !isSaving && cardsOnly.length > 0 && (
+          <Picker label="Dibayar pakai" options={[[null, "💵 Tunai / Debit"], ...cardsOnly.map((c): [number, string] => [c.id, `💳 ${c.name}`])]} value={payWith} onChange={setPayWith} />
         )}
         <p className="text-[11px] text-muted-foreground -mt-2">
-          {isPayCard ? "→ Mengurangi sisa tagihan kartu & saldo kas. Tercatat di anggaran Kartu Kredit."
+          {isPayCard ? `→ Mengurangi sisa utang ${cardName(debtId)} & saldo kas. Tercatat di anggaran ${cat}.`
             : isSaving ? "→ Menambah saldo target tabungan & tercatat di anggaran Tabungan."
             : isWithdraw ? "→ Mengurangi saldo target tabungan & menambah saldo kas."
             : usesCard ? `→ Masuk anggaran ${cat} & menambah pemakaian ${cardName(payWith)}. Saldo kas baru berkurang saat tagihan dibayar.`
@@ -1021,7 +1092,7 @@ function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onClo
         )}
 
         <div><p className="text-xs text-muted-foreground mb-1">Dicatat oleh</p>
-          <div className="grid grid-cols-2 gap-2">{(["Suami", "Istri"] as const).map((m) => <button type="button" key={m} onClick={() => setBy(m)} className={pill(by === m)}>{m}</button>)}</div></div>
+          <div className="grid grid-cols-3 gap-2">{MEMBERS.map((m) => <button type="button" key={m} onClick={() => setBy(m)} className={pill(by === m)}>{m}</button>)}</div></div>
         <button type="submit" disabled={!n || busy > 0 || !cat} className="w-full rounded-xl bg-hero text-primary-foreground py-3 font-semibold disabled:opacity-50">Simpan</button>
         {onDelete && <button type="button" onClick={onDelete} className="w-full rounded-xl border border-destructive text-destructive py-3 font-semibold">Hapus Transaksi</button>}
       </form>
@@ -1050,7 +1121,7 @@ function Goals({ goals, setGoals, txs, setTxs, onEdit }: { goals: Goal[]; setGoa
       </section>
       <div className="flex items-center justify-between text-xs">
         <span className="text-muted-foreground">Setoran dicatat oleh</span>
-        <div className="flex gap-1">{(["Suami", "Istri"] as const).map((m) => <button key={m} onClick={() => setBy(m)} className={`rounded-full px-3 py-1 font-medium ${by === m ? (m === "Suami" ? "bg-suami" : "bg-istri") + " text-primary-foreground" : "border"}`}>{m}</button>)}</div>
+        <div className="flex gap-1">{MEMBERS.map((m) => <button key={m} onClick={() => setBy(m)} className={`rounded-full px-3 py-1 font-medium ${by === m ? memberBg(m) + " text-primary-foreground" : "border"}`}>{m}</button>)}</div>
       </div>
       {goals.map((g) => {
         const saved = goalSaved(g, txs);
@@ -1298,7 +1369,7 @@ function Waterfall({ steps, selected, onPick, height = "h-44" }: { steps: Step[]
   );
 }
 
-function Analysis({ txs, budgets, goals }: { txs: Tx[]; budgets: Budget[]; goals: Goal[] }) {
+function Analysis({ txs, budgets, goals, cards }: { txs: Tx[]; budgets: Budget[]; goals: Goal[]; cards: Card[] }) {
   const [period, setPeriod] = useState<Period>("Bulanan");
   const [who, setWho] = useState<"Semua" | Member>("Semua");
   const [from, setFrom] = useState("");
@@ -1334,13 +1405,11 @@ function Analysis({ txs, budgets, goals }: { txs: Tx[]; budgets: Budget[]; goals
   const byCat = new Map<string, number>();
   cur?.items.filter(isSpend).forEach((t) => byCat.set(t.cat, (byCat.get(t.cat) ?? 0) + t.amount));
   const cats = [...byCat.entries()].sort((a, b) => b[1] - a[1]);
-  const byWho = (["Suami", "Istri"] as const).map((m) => [m, cur?.items.filter((t) => isSpend(t) && t.by === m).reduce((s, t) => s + t.amount, 0) ?? 0] as const);
+  const byWho = MEMBERS.map((m) => [m, cur?.items.filter((t) => isSpend(t) && t.by === m).reduce((s, t) => s + t.amount, 0) ?? 0] as const);
   const avg = buckets.length ? buckets.reduce((s, b) => s + b.exp, 0) / buckets.length : 0;
 
-  const periodSteps: Step[] = [
-    ...buckets.map((b) => ({ key: b.key, label: b.label, title: `${b.label} · selisih`, value: b.inc - b.exp })),
-    ...(buckets.length ? [{ key: "__all", label: "Total", title: "Total surplus/defisit", value: 0, total: true }] : []),
-  ];
+  const debts = cards.map((c) => ({ c, st: debtStatus(c, txs) }));
+  const history = historyInsights({ list, budgets, goals, debts });
   const flowSteps: Step[] = cur
     ? [
         { key: "__inc", label: "💰 Masuk", title: "Pemasukan", value: cur.inc },
@@ -1387,27 +1456,29 @@ function Analysis({ txs, budgets, goals }: { txs: Tx[]; budgets: Budget[]; goals
         </p>
       </section>
 
-      <div className="flex gap-2">
-        {(["Semua", "Suami", "Istri"] as const).map((f) => (
-          <button key={f} onClick={() => setWho(f)} className={`rounded-full px-3 py-1 text-xs ${who === f ? "bg-muted font-semibold" : "text-muted-foreground"}`}>{f === "Semua" ? "Semua Anggota" : f}</button>
+      <div className="flex flex-wrap gap-2">
+        {(["Semua", ...MEMBERS] as const).map((f) => (
+          <button key={f} onClick={() => setWho(f)} className={`rounded-full px-3 py-1 text-xs ${who === f ? "bg-muted font-semibold" : "text-muted-foreground"}`}>{f === "Semua" ? "Seluruhnya" : f}</button>
         ))}
       </div>
 
-      {/* Waterfall per periode */}
-      <section className="rounded-2xl border p-4">
-        <div className="flex justify-between items-baseline">
-          <h3 className="font-semibold text-sm">Arus Kas per Periode</h3>
-          <span className="text-[10px] text-muted-foreground">ketuk batang untuk detail</span>
-        </div>
-        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground mt-2">
-          <span className="flex items-center gap-1"><span className="size-2 rounded-sm bg-income" />Surplus</span>
-          <span className="flex items-center gap-1"><span className="size-2 rounded-sm bg-destructive" />Defisit</span>
-          <span className="flex items-center gap-1"><span className="size-2 rounded-sm bg-primary" />Total kumulatif</span>
-        </div>
-        {buckets.length === 0
-          ? <p className="text-sm text-center text-muted-foreground py-6">Belum ada data di rentang ini.</p>
-          : <Waterfall steps={periodSteps} selected={cur?.key} onPick={setSel} />}
-      </section>
+      {/* Saran pengelolaan dari data historis (menggantikan grafik arus kas) */}
+      <AdvicePanel {...history} title="📈 Saran Pengelolaan dari Riwayat" subtitle={history.months ? `Berdasarkan ${history.months} bulan penuh terakhir${who === "Semua" ? "" : ` · ${who}`}${ranged ? " dalam rentang tanggal" : ""}` : "Berdasarkan data historis"} />
+
+      {/* Pilih periode untuk detail */}
+      {buckets.length > 0 ? (
+        <section className="space-y-1.5">
+          <p className="text-xs font-semibold">Detail periode</p>
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            <button onClick={() => setSel("__all")} className={`shrink-0 rounded-full border px-3 py-1 text-xs ${cur?.key === "__all" ? "bg-primary text-primary-foreground border-primary" : ""}`}>Total</button>
+            {[...buckets].reverse().map((b) => (
+              <button key={b.key} onClick={() => setSel(b.key)} className={`shrink-0 rounded-full border px-3 py-1 text-xs ${cur?.key === b.key ? "bg-primary text-primary-foreground border-primary" : ""}`}>
+                {b.label} <span className={b.inc - b.exp >= 0 ? "opacity-80" : "text-destructive"}>{b.inc - b.exp >= 0 ? "▲" : "▼"}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : <p className="text-sm text-center text-muted-foreground py-4">Belum ada data di rentang ini.</p>}
 
       {cur && (
         <>
@@ -1440,7 +1511,7 @@ function Analysis({ txs, budgets, goals }: { txs: Tx[]; budgets: Budget[]; goals
           <section className="rounded-2xl border p-4 space-y-2">
             <h3 className="font-semibold text-sm">Pengeluaran per Anggota</h3>
             {byWho.map(([m, v]) => (
-              <div key={m} className="flex justify-between text-sm"><span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold text-primary-foreground ${m === "Suami" ? "bg-suami" : "bg-istri"}`}>{m}</span><span className="font-medium">{rp(v)}</span></div>
+              <div key={m} className="flex justify-between text-sm"><span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold text-primary-foreground ${memberBg(m)}`}>{m}</span><span className="font-medium">{rp(v)}</span></div>
             ))}
           </section>
 
@@ -1556,15 +1627,141 @@ function familyAdvice({ cur, days, budgets, goals, txs, byWho }: { cur: Bucket; 
   return { tips, metrics };
 }
 
-function AdvicePanel({ tips, metrics }: { tips: Tip[]; metrics: Metric[] }) {
+/** Saran pengelolaan dari riwayat bulanan (bulan berjalan tidak dihitung agar rata-rata tidak bias) */
+function historyInsights({ list, budgets, goals, debts }: { list: Tx[]; budgets: Budget[]; goals: Goal[]; debts: { c: Card; st: DebtSt }[] }): { tips: Tip[]; metrics: Metric[]; months: number } {
+  type M = { key: string; label: string; start: number; inc: number; exp: number; save: number; cats: Map<string, number>; goalDep: Map<number, number> };
+  const now = new Date();
+  const curStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const map = new Map<string, M>();
+  for (const t of list) {
+    if (t.ts >= curStart) continue; // bulan berjalan & tanggal mendatang
+    const d = new Date(t.ts);
+    const key = `${d.getFullYear()}-${d.getMonth()}`;
+    const m = map.get(key) ?? { key, label: `${MONTHS[d.getMonth()]} ${d.getFullYear()}`, start: new Date(d.getFullYear(), d.getMonth(), 1).getTime(), inc: 0, exp: 0, save: 0, cats: new Map(), goalDep: new Map() };
+    if (isRealIncome(t)) m.inc += t.amount;
+    else if (isSpend(t)) { m.exp += t.amount; m.cats.set(t.cat, (m.cats.get(t.cat) ?? 0) + t.amount); }
+    if (t.goalId != null) { const v = t.kind === "Pengeluaran" ? t.amount : -t.amount; m.save += v; m.goalDep.set(t.goalId, (m.goalDep.get(t.goalId) ?? 0) + v); }
+    map.set(key, m);
+  }
+  const hist = [...map.values()].sort((a, b) => a.start - b.start);
+  const n = hist.length;
+  const tips: Tip[] = [];
+  if (!n) {
+    return { months: 0, metrics: [], tips: [{ level: "info", title: "Belum ada riwayat bulan penuh", text: "Saran berbasis riwayat muncul setelah ada data minimal 1 bulan penuh (bulan berjalan belum dihitung). Catat semua transaksi, termasuk yang kecil, agar polanya terlihat." }] };
+  }
+  const avgOf = (arr: M[], f: (m: M) => number) => arr.reduce((s, m) => s + f(m), 0) / (arr.length || 1);
+  const avgInc = avgOf(hist, (m) => m.inc);
+  const avgExp = avgOf(hist, (m) => m.exp);
+  const avgNet = avgInc - avgExp;
+  const avgSave = avgOf(hist, (m) => m.save);
+  const surplusMonths = hist.filter((m) => m.inc - m.exp > 0).length;
+  const catAvg = (arr: M[], c: string) => avgOf(arr, (m) => m.cats.get(c) ?? 0);
+  const allCats = [...new Set(hist.flatMap((m) => [...m.cats.keys()]))];
+  const fmtMonth = (d: Date) => `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  const inMonths = (k: number) => { const d = new Date(now.getFullYear(), now.getMonth() + k, 1); return fmtMonth(d); };
+
+  const metrics: Metric[] = [
+    { label: "Rata-rata pemasukan", value: short(avgInc), hint: "per bulan", ok: avgInc > 0 },
+    { label: "Rata-rata pengeluaran", value: short(avgExp), hint: avgInc ? `${pctTxt(avgExp / avgInc)} dari pemasukan` : "per bulan", ok: avgInc > 0 && avgExp <= avgInc * 0.8 },
+    { label: "Rata-rata sisa", value: short(avgNet), hint: "ideal ≥ 20% pemasukan", ok: avgInc > 0 && avgNet >= avgInc * 0.2 },
+    { label: "Bulan surplus", value: `${surplusMonths}/${n}`, hint: "bulan pemasukan > pengeluaran", ok: surplusMonths / n >= 0.8 },
+  ];
+
+  // 1. Konsistensi
+  const ratio = surplusMonths / n;
+  if (ratio >= 0.8) tips.push({ level: "good", title: `Konsisten surplus ${surplusMonths} dari ${n} bulan`, text: `Rata-rata tersisa ${rp(avgNet)} per bulan. Pindahkan sisa ini otomatis di awal bulan ke target tabungan/utang supaya tidak terpakai.` });
+  else if (ratio < 0.5) tips.push({ level: "bad", title: `Defisit di ${n - surplusMonths} dari ${n} bulan`, text: `Pengeluaran lebih sering melebihi pemasukan (rata-rata pengeluaran ${rp(avgExp)} vs pemasukan ${rp(avgInc)}). Tetapkan batas belanja mingguan dan tunda pengeluaran non-pokok sampai 3 bulan berturut-turut surplus.` });
+  else tips.push({ level: "warn", title: `Surplus baru ${surplusMonths} dari ${n} bulan`, text: "Arus kas belum stabil. Cek bulan-bulan defisit di bawah, biasanya dipicu pengeluaran tidak rutin; siapkan dana cadangan untuk itu." });
+
+  // 2. Tren pengeluaran
+  if (n >= 2) {
+    const recent = hist.slice(-Math.min(3, n - 1));
+    const prior = hist.slice(0, n - recent.length);
+    const rExp = avgOf(recent, (m) => m.exp), pExp = avgOf(prior, (m) => m.exp);
+    const change = pExp ? rExp / pExp - 1 : 0;
+    const drivers = allCats.map((c) => [c, catAvg(recent, c) - catAvg(prior, c)] as const).filter(([, d]) => d > 0).sort((a, b) => b[1] - a[1]).slice(0, 2);
+    if (change > 0.1) tips.push({ level: "warn", title: `Pengeluaran naik ${pctTxt(change)} (${recent.length} bulan terakhir)`, text: `Rata-rata ${rp(rExp)}/bulan, sebelumnya ${rp(pExp)}.${drivers.length ? ` Penyumbang terbesar: ${drivers.map(([c, d]) => `${c} (+${rp(d)}/bln)`).join(", ")}.` : ""} Tetapkan batas baru untuk pos tersebut.` });
+    else if (change < -0.1) tips.push({ level: "good", title: `Pengeluaran turun ${pctTxt(-change)}`, text: `Rata-rata ${recent.length} bulan terakhir ${rp(rExp)}/bulan vs ${rp(pExp)} sebelumnya. Alihkan penghematan ±${rp(pExp - rExp)}/bulan ke tabungan atau pelunasan utang.` });
+  }
+
+  // 3. Anggaran yang tidak realistis / terlalu longgar
+  if (n >= 2) {
+    const usable = budgets.filter((b) => b.name !== "Tabungan" && !/per\s*\d+\s*bulan|tahun/i.test(b.note ?? "") && !debts.some(({ c }) => payCatOf(c) === b.name));
+    const over = usable.map((b) => ({ b, a: catAvg(hist, b.name) })).filter((x) => x.a > x.b.amount * 1.1);
+    const slack = usable.map((b) => ({ b, a: catAvg(hist, b.name) })).filter((x) => x.b.amount > 0 && x.a > 0 && x.a < x.b.amount * 0.5);
+    const unused = usable.filter((b) => b.amount > 0 && catAvg(hist, b.name) === 0);
+    if (unused.length) tips.push({ level: "info", title: `${unused.length} pos anggaran belum pernah dicatat`, text: `${unused.slice(0, 5).map((b) => b.name).join(", ")}${unused.length > 5 ? ", …" : ""}. Kalau pos ini sebenarnya dibayar, catat transaksinya agar saran lebih akurat; kalau tidak dipakai, hapus posnya dan alihkan anggarannya ke tabungan.` });
+    if (over.length) tips.push({ level: "warn", title: `${over.length} pos anggaran rutin terlampaui`, text: `${over.slice(0, 4).map((x) => `${x.b.name}: rata-rata ${rp(x.a)} vs anggaran ${rp(x.b.amount)}`).join("; ")}. Naikkan anggarannya agar realistis, atau tekan pengeluarannya.` });
+    const slackSum = slack.reduce((s, x) => s + (x.b.amount - x.a), 0);
+    if (slack.length && slackSum > 0) tips.push({ level: "info", title: `Anggaran berlebih ±${rp(slackSum)}/bulan`, text: `Pos ${slack.slice(0, 4).map((x) => x.b.name).join(", ")} rata-rata terpakai kurang dari separuh. Kecilkan anggarannya dan alihkan selisihnya ke target tabungan.` });
+  }
+
+  // 4. Pengeluaran tidak rutin → dana cadangan
+  if (n >= 3) {
+    const irregular = allCats.filter((c) => hist.filter((m) => (m.cats.get(c) ?? 0) > 0).length / n < 0.5).map((c) => [c, hist.reduce((s, m) => s + (m.cats.get(c) ?? 0), 0)] as const).filter(([, v]) => v >= avgExp * 0.1).sort((a, b) => b[1] - a[1]);
+    if (irregular.length) {
+      const reserve = irregular.reduce((s, [, v]) => s + v, 0) / n;
+      tips.push({ level: "info", title: `Siapkan dana cadangan ±${rp(reserve)}/bulan`, text: `Pengeluaran tidak rutin tapi besar: ${irregular.slice(0, 3).map(([c]) => c).join(", ")}. Sisihkan rata-ratanya tiap bulan (sinking fund) supaya tidak mengganggu arus kas saat muncul.` });
+    }
+    const peak = hist.reduce((a, b) => (b.exp > a.exp ? b : a));
+    const peakCat = [...peak.cats.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (peak.exp > avgExp * 1.2) tips.push({ level: "info", title: `Bulan terboros: ${peak.label} (${rp(peak.exp)})`, text: `${pctTxt(peak.exp / avgExp - 1)} di atas rata-rata${peakCat ? `, terutama ${peakCat[0]} (${rp(peakCat[1])})` : ""}. Tandai bulan serupa (tahun ajaran baru, Lebaran, liburan) dan menabung sejak jauh hari.` });
+  }
+
+  // 5. Kebiasaan menabung & proyeksi target
+  if (avgInc > 0) {
+    const sr = avgSave / avgInc;
+    if (sr < 0.1) tips.push({ level: "warn", title: `Setoran tabungan baru ${pctTxt(Math.max(0, sr))} dari pemasukan`, text: `Rata-rata hanya ${rp(Math.max(0, avgSave))}/bulan masuk ke target tabungan. Targetkan minimal ${rp(avgInc * 0.1)}–${rp(avgInc * 0.2)}/bulan lewat setoran otomatis di tanggal gajian.` });
+  }
+  const projections = goals.filter((g) => g.saved < g.target).map((g) => {
+    const dep = avgOf(hist, (m) => m.goalDep.get(g.id) ?? 0);
+    const left = g.target - g.saved;
+    if (dep > 0) { const k = Math.ceil(left / dep); return `${g.name}: kurang ${rp(left)}, dengan setoran rata-rata ${rp(dep)}/bln tercapai ±${monthsText(k)} lagi (${inMonths(k)})`; }
+    if (avgNet > 0) { const k = Math.ceil(left / avgNet); return `${g.name}: kurang ${rp(left)}, belum ada setoran rutin — jika seluruh sisa rata-rata ${rp(avgNet)}/bln disetor, tercapai ±${monthsText(k)}`; }
+    return `${g.name}: kurang ${rp(left)}, belum ada setoran rutin`;
+  });
+  if (projections.length) tips.push({ level: "info", title: "Proyeksi target tabungan", text: projections.join(" · ") });
+
+  // 6. Utang: perkiraan bebas utang & cara mempercepat
+  const active = debts.filter(({ st }) => st.total > 0);
+  if (active.length) {
+    const stuck = active.filter(({ st }) => st.sim.never || st.planSource === "kosong");
+    const last = active.map(({ st }) => st.payoff).filter((d): d is Date => d != null).sort((a, b) => b.getTime() - a.getTime())[0];
+    const totalDebt = active.reduce((s, { st }) => s + st.total, 0);
+    if (stuck.length) tips.push({ level: "bad", title: `${stuck.length} utang belum ada rencana lunas`, text: `${stuck.map(({ c }) => c.name).join(", ")}: isi cicilan/rencana bayar per bulan di menu Utang, atau naikkan pembayarannya agar melebihi bunga.` });
+    else if (last) {
+      const target = [...active].sort((a, b) => (b.c.rate ?? 0) - (a.c.rate ?? 0) || a.st.total - b.st.total)[0]!;
+      const extra = avgNet > 0 ? Math.round((avgNet * 0.3) / 50000) * 50000 : 0;
+      let speed = "";
+      if (extra > 0) {
+        const faster = simulatePayoff(target.st.total, target.st.plan + extra, target.c.rate ?? 0);
+        const saved = target.st.sim.months - faster.months;
+        if (!faster.never && saved > 0) speed = ` Tambah ${rp(extra)}/bulan (±30% sisa rata-rata) ke ${target.c.name}${(target.c.rate ?? 0) > 0 ? " (bunga tertinggi)" : ""} → lunas ${saved} bulan lebih cepat.`;
+      }
+      tips.push({ level: totalDebt > avgInc * 6 ? "warn" : "info", title: `Bebas utang diperkirakan ${monthYear(last)}`, text: `Total sisa utang ${rp(totalDebt)} (${active.length} utang).${speed}` });
+    }
+  }
+
+  // 7. Rencana bulan depan dari riwayat
+  if (avgInc > 0) {
+    const debtPay = active.reduce((s, { st }) => s + (st.sisa || st.plan), 0);
+    const saveTarget = Math.max(avgInc * 0.2, avgSave);
+    const spendCap = Math.max(0, avgInc - saveTarget - debtPay);
+    tips.push({ level: "info", title: "Rencana bulan depan (dari riwayat)", text: `Perkiraan pemasukan ${rp(avgInc)} → setor tabungan di awal bulan ${rp(saveTarget)}${debtPay ? `, bayar utang ${rp(debtPay)}` : ""}, sisanya maksimal ${rp(spendCap)} untuk pengeluaran${spendCap < avgExp ? ` (lebih rendah ${rp(avgExp - spendCap)} dari kebiasaan — mulai dari pos yang paling naik)` : ""}.` });
+  }
+  tips.sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level]);
+  return { tips, metrics, months: n };
+}
+
+function AdvicePanel({ tips, metrics, title = "🧑‍💼 Saran Financial Planner", subtitle = "Berdasarkan data periode yang dipilih" }: { tips: Tip[]; metrics: Metric[]; title?: string; subtitle?: string }) {
   return (
     <section className="rounded-2xl border p-4 space-y-3">
       <div>
-        <h3 className="font-semibold text-sm">🧑‍💼 Saran Financial Planner</h3>
-        <p className="text-[11px] text-muted-foreground">Berdasarkan data periode yang dipilih</p>
+        <h3 className="font-semibold text-sm">{title}</h3>
+        <p className="text-[11px] text-muted-foreground">{subtitle}</p>
       </div>
       {metrics.length > 0 && (
-        <div className="grid grid-cols-3 gap-2">
+        <div className={`grid gap-2 ${metrics.length === 4 ? "grid-cols-2" : "grid-cols-3"}`}>
           {metrics.map((m) => (
             <div key={m.label} className="rounded-xl bg-muted/50 p-2.5">
               <p className="text-[10px] text-muted-foreground">{m.label}</p>
@@ -1587,7 +1784,7 @@ function AdvicePanel({ tips, metrics }: { tips: Tip[]; metrics: Metric[] }) {
   );
 }
 
-/* ============================== KARTU KREDIT ============================== */
+/* ============================== UTANG ============================== */
 
 const REMIND_OPTS = [[7, "H-7"], [3, "H-3"], [1, "H-1"], [0, "Hari H"]] as const;
 const fmtDateTime = (d: Date) => d.toLocaleString("id-ID", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -1623,29 +1820,41 @@ function downloadIcs(c: Card) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function Cards({ cards, setCards, txs, setTxs, onAdd, onEdit }: { cards: Card[]; setCards: React.Dispatch<React.SetStateAction<Card[]>>; txs: Tx[]; setTxs: React.Dispatch<React.SetStateAction<Tx[]>>; onAdd: (cardId: number) => void; onEdit: (t: Tx) => void }) {
+const KIND_UI: Record<DebtKind, { icon: string; label: string }> = { kartu: { icon: "💳", label: "Kartu kredit" }, pinjaman: { icon: "🏦", label: "Pinjaman / cicilan" } };
+const rateStr = (r?: number) => (r ? String(r).replace(".", ",") : "0");
+const parseRate = (v: string | number) => Math.max(0, Number(String(v).replace(",", ".").replace(/[^\d.]/g, "")) || 0);
+const roundUp50k = (v: number) => Math.ceil(v / 50000) * 50000;
+
+function Debts({ cards, setCards, txs, setTxs, onAdd, onEdit }: { cards: Card[]; setCards: React.Dispatch<React.SetStateAction<Card[]>>; txs: Tx[]; setTxs: React.Dispatch<React.SetStateAction<Tx[]>>; onAdd: (cardId: number) => void; onEdit: (t: Tx) => void }) {
   const [perm, setPerm] = useState<NotificationPermission | "unsupported">("default");
   useEffect(() => { setPerm(typeof Notification === "undefined" ? "unsupported" : Notification.permission); }, []);
-  const [pay, setPay] = useState<{ id: number; amt: string; by: Member } | null>(null);
+  const [pay, setPay] = useState<{ id: number; amt: string; by: Member; date: string } | null>(null);
   const [edit, setEdit] = useState<number | null>(null);
   const [newBill, setNewBill] = useState<number | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<DebtKind | null>(null);
   const upd = (id: number, f: (c: Card) => Card) => setCards((p) => p.map((c) => (c.id === id ? f(c) : c)));
-  const all = cards.map((c) => ({ c, st: cardStatus(c, txs) }));
-  const totalSisa = all.reduce((s, x) => s + x.st.sisa, 0);
-  const totalLimit = all.reduce((s, x) => s + x.st.sisaLimit, 0);
+  const all = cards.map((c) => ({ c, st: debtStatus(c, txs) }));
+  const active = all.filter(({ st }) => st.total > 0);
+  const totalDebt = active.reduce((s, x) => s + x.st.total, 0);
+  const dueMonth = active.reduce((s, x) => s + x.st.sisa, 0);
+  const unknown = active.some(({ st }) => st.sim.never || st.planSource === "kosong");
+  const lastPayoff = active.map(({ st }) => st.payoff).filter((d): d is Date => d != null).sort((a, b) => b.getTime() - a.getTime())[0];
 
   const askPerm = async () => {
     if (typeof Notification === "undefined") return;
     try { setPerm(await Notification.requestPermission()); } catch { /* abaikan */ }
   };
+  const remind = { on: true, days: [3, 1, 0], time: "08:00" };
 
   return (
     <main className="px-5 space-y-4">
       <section className="rounded-3xl bg-hero text-primary-foreground p-5 shadow-lg">
-        <p className="text-sm opacity-80">Total Sisa Tagihan Kartu Kredit</p>
-        <p className="text-3xl font-bold mt-1">{rp(totalSisa)}</p>
-        <p className="text-xs opacity-80 mt-1">Sisa limit tersedia {rp(totalLimit)} · {cards.length} kartu</p>
+        <p className="text-sm opacity-80">Total Sisa Utang</p>
+        <p className="text-3xl font-bold mt-1">{rp(totalDebt)}</p>
+        <p className="text-xs opacity-80 mt-1">Harus dibayar bulan ini {rp(dueMonth)} · {active.length} utang aktif</p>
+        <p className="text-xs mt-2 font-medium">
+          {totalDebt <= 0 ? "🎉 Tidak ada utang" : unknown ? "🎯 Isi cicilan/rencana bayar tiap utang untuk estimasi bebas utang" : lastPayoff ? `🎯 Bebas utang diperkirakan ${monthYear(lastPayoff)}` : ""}
+        </p>
       </section>
 
       <section className="rounded-2xl border p-3 text-xs space-y-2">
@@ -1654,20 +1863,32 @@ function Cards({ cards, setCards, txs, setTxs, onAdd, onEdit }: { cards: Card[];
         {perm === "default" && <button onClick={askPerm} className="w-full rounded-xl bg-primary text-primary-foreground py-2 font-semibold">Izinkan Notifikasi</button>}
         {perm === "denied" && <p className="text-destructive">Notifikasi diblokir. Aktifkan lewat pengaturan situs di browser, atau gunakan “Tambah ke Kalender HP”.</p>}
         {perm === "unsupported" && <p className="text-muted-foreground">Browser ini tidak mendukung notifikasi. Gunakan “Tambah ke Kalender HP”.</p>}
-        <p className="text-muted-foreground leading-relaxed">Notifikasi & bunyi di aplikasi muncul saat aplikasi sedang dibuka. Agar <b className="text-foreground">alarm tetap bunyi walau aplikasi tertutup</b>, tekan <b className="text-foreground">📅 Tambah ke Kalender HP</b> di tiap kartu.</p>
+        <p className="text-muted-foreground leading-relaxed">Notifikasi & bunyi muncul saat aplikasi dibuka. Agar <b className="text-foreground">alarm tetap bunyi walau aplikasi tertutup</b>, tekan <b className="text-foreground">📅 Tambah ke Kalender HP</b> di tiap utang.</p>
       </section>
 
       {all.map(({ c, st }) => {
-        const usedPct = Math.min(100, ((c.limit - st.sisaLimit) / (c.limit || 1)) * 100);
-        const paidPct = c.bill ? Math.min(100, (st.paid / c.bill) * 100) : 100;
+        const kind = st.kind;
+        const ui = KIND_UI[kind];
         const nr = nextReminder(c, st.due, st.sisa);
         const late = st.sisa > 0 && st.daysLeft < 0;
-        const pill = st.sisa <= 0 ? "bg-income/15 text-income" : late || st.daysLeft <= 1 ? "bg-destructive/15 text-destructive" : st.daysLeft <= 7 ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300" : "bg-muted text-muted-foreground";
+        const pill = st.total <= 0 || st.sisa <= 0 ? "bg-income/15 text-income" : late || st.daysLeft <= 1 ? "bg-destructive/15 text-destructive" : st.daysLeft <= 7 ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300" : "bg-muted text-muted-foreground";
+        const usedPct = kind === "kartu" ? Math.min(100, ((c.limit - st.sisaLimit) / (c.limit || 1)) * 100) : 0;
+        const paidPct = kind === "kartu" ? (c.bill ? Math.min(100, (st.paid / c.bill) * 100) : 100) : Math.min(100, (st.paid / ((st.paid + st.total) || 1)) * 100);
+        const faster = st.plan > 0 && !st.sim.never && st.sim.months > 2 ? (() => { const p2 = roundUp50k(st.plan * 1.5); const s2 = simulatePayoff(st.total, p2, c.rate ?? 0); return { p2, s2 }; })() : null;
 
-        if (edit === c.id) return (
-          <EditBox key={c.id} fields={[["Nama kartu", c.name], ["Limit (Rp)", c.limit], ["Tagihan periode ini (Rp)", c.bill], ["Pemakaian lain belum ditagih, di luar catatan (Rp)", c.unbilled], ["Tanggal jatuh tempo (1–31)", c.dueDay]]}
+        if (edit === c.id) return kind === "kartu" ? (
+          <EditBox key={c.id} fields={[["Nama kartu", c.name], ["Limit (Rp)", c.limit], ["Tagihan periode ini (Rp)", c.bill], ["Pemakaian lain belum ditagih, di luar catatan (Rp)", c.unbilled], ["Tanggal jatuh tempo (1–31)", c.dueDay], ["Rencana bayar per bulan (Rp) — 0 = bayar penuh", c.installment ?? 0], ["Bunga per bulan (%) — umumnya 1,75", rateStr(c.rate)]]}
             onCancel={() => setEdit(null)}
-            onSave={([n, l, b, u, d]) => { upd(c.id, (x) => ({ ...x, name: String(n) || x.name, limit: Number(l), bill: Number(b), unbilled: Number(u), dueDay: Math.min(31, Math.max(1, Number(d) || 1)) })); setEdit(null); }} />
+            onSave={([n, l, b, u, d, ins, r]) => { upd(c.id, (x) => ({ ...x, name: String(n) || x.name, limit: Number(l), bill: Number(b), unbilled: Number(u), dueDay: Math.min(31, Math.max(1, Number(d) || 1)), installment: Number(ins) || undefined, rate: parseRate(r ?? 0) })); setEdit(null); }} />
+        ) : (
+          <EditBox key={c.id} fields={[["Nama (samakan dengan pos anggaran, mis. Cicilan Mobil)", c.name], ["Sisa utang saat ini (Rp)", st.total], ["Cicilan per bulan (Rp)", c.installment ?? 0], ["Tanggal jatuh tempo (1–31)", c.dueDay], ["Bunga per bulan (%) — 0 bila cicilan tetap", rateStr(c.rate)]]}
+            onCancel={() => setEdit(null)}
+            onSave={([n, b, ins, d, r]) => {
+              upd(c.id, (x) => ({ ...x, name: String(n) || x.name, installment: Number(ins) || undefined, dueDay: Math.min(31, Math.max(1, Number(d) || 1)), rate: parseRate(r ?? 0),
+                // sisa utang diubah → jadikan titik awal baru
+                ...(Number(b) !== st.total ? { bill: Number(b), billSetAt: Date.now() } : {}) }));
+              setEdit(null);
+            }} />
         );
         if (newBill === c.id) return (
           <EditBox key={c.id} fields={[["Tagihan baru dari lembar tagihan (Rp)", st.unbilledTotal || c.bill], ["Pemakaian lain belum ditagih, di luar catatan (Rp)", 0]]}
@@ -1678,88 +1899,122 @@ function Cards({ cards, setCards, txs, setTxs, onAdd, onEdit }: { cards: Card[];
         return (
           <section key={c.id} className="rounded-2xl border p-4 space-y-3">
             <div className="flex items-center gap-2">
-              <span className="text-xl">💳</span>
-              <p className="font-semibold flex-1 min-w-0 truncate">{c.name}</p>
+              <span className="text-xl">{ui.icon}</span>
+              <div className="flex-1 min-w-0"><p className="font-semibold truncate">{c.name}</p><p className="text-[10px] text-muted-foreground">{ui.label}{c.rate ? ` · bunga ${rateStr(c.rate)}%/bln` : ""}</p></div>
               <button onClick={() => setEdit(c.id)} className="text-xs text-muted-foreground hover:text-foreground">Ubah</button>
-              <button onClick={() => confirm(`Hapus kartu "${c.name}"?`) && setCards((p) => p.filter((x) => x.id !== c.id))} className="text-xs text-muted-foreground hover:text-destructive">Hapus</button>
+              <button onClick={() => confirm(`Hapus utang "${c.name}"?`) && setCards((p) => p.filter((x) => x.id !== c.id))} className="text-xs text-muted-foreground hover:text-destructive">Hapus</button>
             </div>
 
             <div>
               <div className="flex items-baseline justify-between gap-2">
-                <p className="text-xs text-muted-foreground">Sisa tagihan</p>
-                <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${pill}`}>{dueText(st.sisa, st.daysLeft)}</span>
+                <p className="text-xs text-muted-foreground">Sisa utang</p>
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${pill}`}>{statusText(st)}</span>
               </div>
-              <p className={`text-2xl font-bold ${st.sisa > 0 ? "text-destructive" : "text-income"}`}>{rp(st.sisa)}</p>
+              <p className={`text-2xl font-bold ${st.total > 0 ? "text-destructive" : "text-income"}`}>{rp(st.total)}</p>
               <div className="mt-1.5 h-2 rounded-full bg-muted overflow-hidden"><div className="h-full bg-income" style={{ width: `${paidPct}%` }} /></div>
-              <p className="mt-1 text-[11px] text-muted-foreground">Sudah dibayar {rp(st.paid)} dari tagihan {rp(c.bill)}</p>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                {kind === "kartu" ? <>Tagihan {rp(c.bill)}, sudah dibayar {rp(st.paid)}{st.unbilledTotal > 0 && <> · + pemakaian belum ditagih {rp(st.unbilledTotal)}</>}</> : <>Sudah dibayar {rp(st.paid)} sejak dicatat</>}
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
               <div className="rounded-xl bg-muted/50 p-2.5">
-                <p className="text-[10px] text-muted-foreground">Jatuh tempo</p>
-                <p className="text-sm font-semibold">{fmtFull(st.due.getTime())}</p>
-                <p className="text-[10px] text-muted-foreground">setiap tanggal {c.dueDay}</p>
+                <p className="text-[10px] text-muted-foreground">{kind === "kartu" ? "Tagihan harus dibayar" : "Cicilan bulan ini"}</p>
+                <p className="text-sm font-semibold">{rp(st.sisa)}</p>
+                <p className="text-[10px] text-muted-foreground">jatuh tempo {fmtFull(st.due.getTime())}</p>
               </div>
-              <div className="rounded-xl bg-muted/50 p-2.5">
-                <p className="text-[10px] text-muted-foreground">Sisa limit</p>
-                <p className="text-sm font-semibold">{rp(st.sisaLimit)}</p>
-                <div className="mt-1 h-1 rounded-full bg-muted overflow-hidden"><div className={`h-full ${usedPct > 70 ? "bg-destructive" : "bg-primary"}`} style={{ width: `${usedPct}%` }} /></div>
-                <p className="text-[10px] text-muted-foreground mt-0.5">dari {rp(c.limit)} · terpakai {Math.round(usedPct)}%</p>
-              </div>
-            </div>
-            <div className="rounded-xl border p-2.5 space-y-1.5">
-              <div className="flex justify-between items-baseline text-[11px]">
-                <span className="text-muted-foreground">Pemakaian baru (belum ditagih)</span>
-                <b>{rp(st.unbilledTotal)}</b>
-              </div>
-              {st.purchases.length > 0 && (
-                <ul className="text-xs divide-y">
-                  {st.purchases.slice(0, 6).map((t) => (
-                    <li key={t.id} onClick={() => onEdit(t)} className="flex justify-between gap-2 py-1 cursor-pointer hover:bg-muted/50">
-                      <span className="min-w-0 truncate">{ICON[t.cat]} {t.note || t.cat} · {t.date}</span><span className="shrink-0">{rp(t.amount)}</span>
-                    </li>
-                  ))}
-                </ul>
+              {kind === "kartu" ? (
+                <div className="rounded-xl bg-muted/50 p-2.5">
+                  <p className="text-[10px] text-muted-foreground">Sisa limit</p>
+                  <p className="text-sm font-semibold">{rp(st.sisaLimit)}</p>
+                  <div className="mt-1 h-1 rounded-full bg-muted overflow-hidden"><div className={`h-full ${usedPct > 70 ? "bg-destructive" : "bg-primary"}`} style={{ width: `${usedPct}%` }} /></div>
+                  <p className="text-[10px] text-muted-foreground mt-0.5">dari {rp(c.limit)} · terpakai {Math.round(usedPct)}%</p>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-muted/50 p-2.5">
+                  <p className="text-[10px] text-muted-foreground">Cicilan per bulan</p>
+                  <p className="text-sm font-semibold">{c.installment ? rp(c.installment) : "—"}</p>
+                  <p className="text-[10px] text-muted-foreground">setiap tanggal {c.dueDay}</p>
+                </div>
               )}
-              {c.unbilled > 0 && <p className="text-[10px] text-muted-foreground">Termasuk {rp(c.unbilled)} pemakaian di luar catatan transaksi.</p>}
-              <button onClick={() => onAdd(c.id)} className="w-full rounded-lg border py-1.5 text-xs font-semibold text-primary">+ Catat belanja pakai kartu ini</button>
             </div>
-            {usedPct > 70 && <p className="text-[11px] text-destructive">⚠️ Pemakaian limit di atas 70%. Usahakan di bawah 30% agar skor kredit (SLIK OJK) tetap baik.</p>}
+
+            {/* Estimasi lunas */}
+            <div className="rounded-xl border p-3 space-y-1">
+              {st.total <= 0 ? <p className="text-sm font-semibold text-income">✅ Utang ini sudah lunas</p>
+                : st.planSource === "kosong" ? <p className="text-xs text-muted-foreground">Isi <b className="text-foreground">cicilan per bulan</b> lewat tombol Ubah untuk melihat estimasi lunas.</p>
+                : st.sim.never ? <p className="text-xs text-destructive">⚠️ Pembayaran {rp(st.plan)}/bulan tidak cukup menutup bunga (±{rp(st.total * (c.rate ?? 0) / 100)}/bulan). Naikkan pembayaran agar utang bisa lunas.</p>
+                : <>
+                    <p className="text-xs text-muted-foreground">📅 Estimasi lunas</p>
+                    <p className="text-base font-bold">{st.payoff ? monthYear(st.payoff) : "—"} <span className="text-xs font-normal text-muted-foreground">({monthsText(st.sim.months)} lagi)</span></p>
+                    <p className="text-[11px] text-muted-foreground">
+                      jika rutin bayar <b className="text-foreground">{rp(st.plan)}/bulan</b>
+                      {st.planSource === "rata-rata" ? " (rata-rata pembayaran 3 bulan terakhir)" : st.planSource === "penuh" ? " (dibayar penuh)" : st.planSource === "rencana" ? " (rencana bayar)" : ""}
+                      {st.sim.interest > 1 && <> · perkiraan bunga {rp(st.sim.interest)}</>}
+                    </p>
+                    {faster && !faster.s2.never && faster.s2.months < st.sim.months && (
+                      <p className="text-[11px] text-income">💡 Naikkan jadi {rp(faster.p2)}/bulan → lunas {monthsText(st.sim.months - faster.s2.months)} lebih cepat{st.sim.interest - faster.s2.interest > 1 ? `, hemat bunga ${rp(st.sim.interest - faster.s2.interest)}` : ""}.</p>
+                    )}
+                  </>}
+            </div>
+
+            {kind === "kartu" && (
+              <div className="rounded-xl border p-2.5 space-y-1.5">
+                <div className="flex justify-between items-baseline text-[11px]">
+                  <span className="text-muted-foreground">Pemakaian baru (belum ditagih)</span>
+                  <b>{rp(st.unbilledTotal)}</b>
+                </div>
+                {st.purchases.length > 0 && (
+                  <ul className="text-xs divide-y">
+                    {st.purchases.slice(0, 6).map((t) => (
+                      <li key={t.id} onClick={() => onEdit(t)} className="flex justify-between gap-2 py-1 cursor-pointer hover:bg-muted/50">
+                        <span className="min-w-0 truncate">{ICON[t.cat]} {t.note || t.cat} · {t.date}</span><span className="shrink-0">{rp(t.amount)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {c.unbilled > 0 && <p className="text-[10px] text-muted-foreground">Termasuk {rp(c.unbilled)} pemakaian di luar catatan transaksi.</p>}
+                <button onClick={() => onAdd(c.id)} className="w-full rounded-lg border py-1.5 text-xs font-semibold text-primary">+ Catat belanja pakai kartu ini</button>
+              </div>
+            )}
+            {kind === "kartu" && usedPct > 70 && <p className="text-[11px] text-destructive">⚠️ Pemakaian limit di atas 70%. Usahakan di bawah 30% agar skor kredit (SLIK OJK) tetap baik.</p>}
 
             {pay?.id === c.id ? (
               <form onSubmit={(e) => {
                 e.preventDefault();
                 const n = Number(pay.amt.replace(/\D/g, ""));
                 if (n <= 0) return;
-                const ts = Date.now();
-                setTxs((p) => [{ id: ts, amount: n, kind: "Pengeluaran", cat: "Kartu Kredit", by: pay.by, note: `Bayar ${c.name}`, ts, date: today(), cardId: c.id }, ...p]);
+                const ts = pay.date === toInput(new Date()) ? Date.now() : parseInput(pay.date) + 12 * 3600 * 1000;
+                setTxs((p) => [{ id: Date.now(), amount: n, kind: "Pengeluaran", cat: payCatOf(c), by: pay.by, note: `Bayar ${c.name}`, ts, date: fmtDate(ts), cardId: c.id }, ...p]);
                 setPay(null);
               }} className="rounded-xl border border-primary p-3 space-y-2">
-                <input autoFocus inputMode="numeric" value={Number(pay.amt.replace(/\D/g, "")) ? Number(pay.amt.replace(/\D/g, "")).toLocaleString("id-ID") : ""} onChange={(e) => setPay({ ...pay, amt: e.target.value })} placeholder="Nominal bayar (Rp)" className="w-full rounded-xl border px-3 py-2 text-lg font-bold" />
-                <div className="flex gap-2">
-                  <button type="button" onClick={() => setPay({ ...pay, amt: String(st.sisa) })} className="rounded-full border px-3 py-1 text-xs">Bayar penuh {rp(st.sisa)}</button>
+                <input autoFocus inputMode="numeric" value={Number(pay.amt.replace(/\D/g, "")) ? Number(pay.amt.replace(/\D/g, "")).toLocaleString("id-ID") : ""} onChange={(e) => setPay({ ...pay, amt: e.target.value })} placeholder="Nominal bayar (Rp)" className="w-full rounded-xl border px-3 py-2 text-lg font-bold bg-transparent" />
+                <div className="flex flex-wrap gap-2">
+                  {st.sisa > 0 && <button type="button" onClick={() => setPay({ ...pay, amt: String(st.sisa) })} className="rounded-full border px-3 py-1 text-xs">{kind === "kartu" ? "Tagihan" : "Cicilan"} {rp(st.sisa)}</button>}
+                  <button type="button" onClick={() => setPay({ ...pay, amt: String(st.total) })} className="rounded-full border px-3 py-1 text-xs">Lunasi semua {rp(st.total)}</button>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {(["Suami", "Istri"] as const).map((m) => <button type="button" key={m} onClick={() => setPay({ ...pay, by: m })} className={`rounded-xl border py-1.5 text-xs font-medium ${pay.by === m ? "bg-primary text-primary-foreground border-primary" : ""}`}>{m}</button>)}
+                <input type="date" value={pay.date} onChange={(e) => setPay({ ...pay, date: e.target.value || toInput(new Date()) })} className="w-full rounded-xl border px-3 py-1.5 text-sm bg-transparent" aria-label="Tanggal bayar" />
+                <div className="grid grid-cols-3 gap-2">
+                  {MEMBERS.map((m) => <button type="button" key={m} onClick={() => setPay({ ...pay, by: m })} className={`rounded-xl border py-1.5 text-xs font-medium ${pay.by === m ? "bg-primary text-primary-foreground border-primary" : ""}`}>{m}</button>)}
                 </div>
                 <div className="flex gap-2">
                   <button className="flex-1 rounded-xl bg-primary text-primary-foreground py-2 text-sm font-semibold">Simpan Pembayaran</button>
                   <button type="button" onClick={() => setPay(null)} className="flex-1 rounded-xl border py-2 text-sm">Batal</button>
                 </div>
-                <p className="text-[10px] text-muted-foreground">Pembayaran otomatis tercatat sebagai pengeluaran kategori Kartu Kredit.</p>
+                <p className="text-[10px] text-muted-foreground">Tercatat sebagai pengeluaran kategori {payCatOf(c)} dan mengurangi sisa utang.</p>
               </form>
             ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <button disabled={st.sisa <= 0} onClick={() => setPay({ id: c.id, amt: String(st.sisa), by: "Suami" })} className="rounded-xl bg-primary text-primary-foreground py-2 text-sm font-semibold disabled:opacity-40">Bayar</button>
-                <button onClick={() => setNewBill(c.id)} className="rounded-xl border py-2 text-sm font-medium">Tagihan Baru</button>
+              <div className={`grid gap-2 ${kind === "kartu" ? "grid-cols-2" : "grid-cols-1"}`}>
+                <button disabled={st.total <= 0} onClick={() => setPay({ id: c.id, amt: String(st.sisa || Math.min(st.plan, st.total) || st.total), by: "Suami", date: toInput(new Date()) })} className="rounded-xl bg-primary text-primary-foreground py-2 text-sm font-semibold disabled:opacity-40">Bayar</button>
+                {kind === "kartu" && <button onClick={() => setNewBill(c.id)} className="rounded-xl border py-2 text-sm font-medium">Tagihan Baru</button>}
               </div>
             )}
 
             {st.payments.length > 0 && (
               <div>
-                <p className="text-[11px] font-semibold text-muted-foreground mb-1">Pembayaran periode ini</p>
+                <p className="text-[11px] font-semibold text-muted-foreground mb-1">Riwayat pembayaran</p>
                 <ul className="text-xs divide-y">
-                  {st.payments.map((t) => <li key={t.id} onClick={() => onEdit(t)} className="flex justify-between py-1.5 cursor-pointer hover:bg-muted/50"><span>{t.date} · {t.by}</span><span className="font-medium">{rp(t.amount)}</span></li>)}
+                  {st.payments.slice(0, 8).map((t) => <li key={t.id} onClick={() => onEdit(t)} className="flex justify-between py-1.5 cursor-pointer hover:bg-muted/50"><span>{t.date} · {t.by}</span><span className="font-medium">{rp(t.amount)}</span></li>)}
                 </ul>
               </div>
             )}
@@ -1786,11 +2041,12 @@ function Cards({ cards, setCards, txs, setTxs, onAdd, onEdit }: { cards: Card[];
                 </div>
                 <label className="flex items-center justify-between gap-2">
                   <span className="text-[11px] text-muted-foreground">Jam pengingat</span>
-                  <input type="time" value={c.remind.time} onChange={(e) => upd(c.id, (x) => ({ ...x, remind: { ...x.remind, time: e.target.value || "08:00" } }))} className="rounded-lg border px-2 py-1 text-sm" />
+                  <input type="time" value={c.remind.time} onChange={(e) => upd(c.id, (x) => ({ ...x, remind: { ...x.remind, time: e.target.value || "08:00" } }))} className="rounded-lg border px-2 py-1 text-sm bg-transparent" />
                 </label>
                 <p className="text-[11px] text-muted-foreground">
-                  {st.sisa <= 0 ? "Tagihan sudah lunas — pengingat aktif lagi saat tagihan baru dimasukkan."
-                    : late ? "Sudah lewat jatuh tempo — pengingat muncul setiap hari sampai lunas."
+                  {st.total <= 0 ? "Utang sudah lunas."
+                    : st.sisa <= 0 ? "Pembayaran periode ini sudah beres — pengingat aktif lagi untuk jatuh tempo berikutnya."
+                    : late ? "Sudah lewat jatuh tempo — pengingat muncul setiap hari sampai dibayar."
                     : nr ? <>Pengingat berikutnya: <b className="text-foreground">{fmtDateTime(nr)}</b></>
                     : "Tidak ada pengingat tersisa sebelum jatuh tempo."}
                 </p>
@@ -1801,19 +2057,33 @@ function Cards({ cards, setCards, txs, setTxs, onAdd, onEdit }: { cards: Card[];
         );
       })}
 
-      {adding ? (
-        <EditBox fields={[["Nama kartu", ""], ["Limit (Rp)", 0], ["Tagihan periode ini (Rp)", 0], ["Tanggal jatuh tempo (1–31)", 1]]}
-          onCancel={() => setAdding(false)}
-          onSave={([n, l, b, d]) => {
+      {adding === "kartu" ? (
+        <EditBox fields={[["Nama kartu", ""], ["Limit (Rp)", 0], ["Tagihan periode ini (Rp)", 0], ["Tanggal jatuh tempo (1–31)", 1], ["Rencana bayar per bulan (Rp) — 0 = bayar penuh", 0], ["Bunga per bulan (%) — umumnya 1,75", "1,75"]]}
+          onCancel={() => setAdding(null)}
+          onSave={([n, l, b, d, ins, r]) => {
             if (!String(n)) return;
-            setCards((p) => [...p, { id: Date.now(), name: String(n), limit: Number(l), bill: Number(b), unbilled: 0, dueDay: Math.min(31, Math.max(1, Number(d) || 1)), billSetAt: Date.now(), remind: { on: true, days: [3, 1, 0], time: "08:00" } }]);
-            setAdding(false);
+            setCards((p) => [...p, { id: Date.now(), kind: "kartu", name: String(n), limit: Number(l), bill: Number(b), unbilled: 0, dueDay: Math.min(31, Math.max(1, Number(d) || 1)), billSetAt: Date.now(), installment: Number(ins) || undefined, rate: parseRate(r ?? 0), remind }]);
+            setAdding(null);
           }} />
+      ) : adding === "pinjaman" ? (
+        <>
+          <EditBox fields={[["Nama (samakan dengan pos anggaran, mis. Cicilan Mobil)", ""], ["Sisa utang saat ini (Rp)", 0], ["Cicilan per bulan (Rp)", 0], ["Tanggal jatuh tempo (1–31)", 1], ["Bunga per bulan (%) — 0 bila cicilan tetap", "0"]]}
+            onCancel={() => setAdding(null)}
+            onSave={([n, b, ins, d, r]) => {
+              if (!String(n)) return;
+              setCards((p) => [...p, { id: Date.now(), kind: "pinjaman", name: String(n), limit: 0, bill: Number(b), unbilled: 0, dueDay: Math.min(31, Math.max(1, Number(d) || 1)), billSetAt: Date.now(), installment: Number(ins) || undefined, rate: parseRate(r ?? 0), remind: { ...remind, days: [3, 0] } }]);
+              setAdding(null);
+            }} />
+          <p className="text-[11px] text-muted-foreground -mt-2">Untuk cicilan tetap (mobil, motor, KPR flat): sisa utang = cicilan × sisa bulan, bunga 0.</p>
+        </>
       ) : (
-        <button onClick={() => setAdding(true)} className="w-full rounded-2xl border border-dashed p-4 text-sm font-semibold">+ Tambah Kartu Kredit</button>
+        <div className="grid grid-cols-2 gap-2">
+          <button onClick={() => setAdding("kartu")} className="rounded-2xl border border-dashed p-3 text-sm font-semibold">+ 💳 Kartu Kredit</button>
+          <button onClick={() => setAdding("pinjaman")} className="rounded-2xl border border-dashed p-3 text-sm font-semibold">+ 🏦 Pinjaman/Cicilan</button>
+        </div>
       )}
 
-      <p className="text-[11px] text-muted-foreground leading-relaxed">💡 Selalu bayar <b className="text-foreground">penuh</b> sebelum jatuh tempo. Membayar minimum saja membuat sisa tagihan kena bunga dan denda keterlambatan.</p>
+      <p className="text-[11px] text-muted-foreground leading-relaxed">💡 Lunasi lebih dulu utang <b className="text-foreground">berbunga tertinggi</b> (biasanya kartu kredit), sambil tetap membayar minimal cicilan utang lain. Kartu kredit sebaiknya dibayar penuh setiap bulan agar tidak kena bunga.</p>
     </main>
   );
 }
