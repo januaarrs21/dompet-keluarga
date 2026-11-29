@@ -1,0 +1,43 @@
+@import "tailwindcss";
+
+/* Warna aplikasi (terang) */
+@theme {
+  --color-background: #ffffff;
+  --color-foreground: #0f172a;
+  --color-muted: #f1f5f9;
+  --color-muted-foreground: #64748b;
+  --color-border: #e2e8f0;
+  --color-primary: #4f46e5;
+  --color-primary-foreground: #ffffff;
+  --color-destructive: #dc2626;
+  --color-income: #16a34a;
+  --color-suami: #2563eb;
+  --color-istri: #db2777;
+}
+
+/* Mode gelap mengikuti pengaturan HP */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-background: #0f111a;
+    --color-foreground: #eceef5;
+    --color-muted: #1f2332;
+    --color-muted-foreground: #949cb2;
+    --color-border: #2d3244;
+    --color-primary: #8178ff;
+    --color-destructive: #f86262;
+    --color-income: #34d371;
+    color-scheme: dark;
+  }
+}
+
+@utility bg-hero {
+  background-image: linear-gradient(135deg, #4f46e5, #7c3aed);
+}
+
+@layer base {
+  *, ::before, ::after { border-color: var(--color-border); }
+  html, body { background: color-mix(in srgb, var(--color-muted) 40%, transparent); color: var(--color-foreground); }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+  button, label[for], input[type="file"] + * { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+}
