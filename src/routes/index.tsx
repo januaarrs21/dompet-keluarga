@@ -29,7 +29,9 @@ const MEMBER_BG: Record<Member, string> = { Suami: "bg-suami", Istri: "bg-istri"
 const memberBg = (m: string) => MEMBER_BG[m as Member] ?? "bg-muted-foreground";
 type Kind = "Pemasukan" | "Pengeluaran";
 type Cat = string;
-type Budget = { id: number; name: string; amount: number; note?: string | undefined };
+type Budget = { id: number; name: string; amount: number; note?: string | undefined; /** simbol pilihan pengguna */ icon?: string | undefined };
+/** Kategori tambahan (tanpa anggaran). iconOnly = hanya menyimpan simbol untuk kategori bawaan (mis. Gaji) */
+type CatRow = { id: number; name: string; icon?: string | undefined; iconOnly?: boolean | undefined };
 const k = (n: number) => n * 1000;
 const initialBudgets: Budget[] = [
   ["Mba", 5000], ["Ms Khansa", 1600], ["SPP", 600], ["Daycare", 1200], ["Catering Nadine", 240], ["Listrik", 500],
@@ -48,7 +50,18 @@ const WITHDRAW = "Tarik Tabungan";
 const rp = (n: number) => (n < 0 ? "−Rp " : "Rp ") + Math.abs(Math.round(n)).toLocaleString("id-ID");
 const today = () => new Date().toLocaleDateString("id-ID", { day: "numeric", month: "short" });
 const ICONS: Record<string, string> = { Mba: "🧹", "Ms Khansa": "👩‍🏫", SPP: "🏫", Daycare: "🧸", "Catering Nadine": "🍱", Listrik: "💡", "Internet & Subscription": "📶", "Cicilan Mobil": "🚗", "Ngaji Nadine": "📖", "Uang Ortu": "👵", "Belanja Bulanan": "🛒", "Belanja Mingguan": "🥬", "Gas & Aqua": "💧", "Kartu Kredit": "💳", "Belanja Baju Mama": "👗", "Les Lia": "🎹", Tabungan: "🏦", Gaji: "💼", "Tarik Tabungan": "🏧" };
-const ICON = new Proxy(ICONS, { get: (o, key: string) => o[key] ?? "🏷️" });
+/** Simbol pilihan pengguna (dari pos anggaran & kategori), diperbarui setiap render aplikasi */
+let customIcons: Record<string, string> = {};
+const ICON = new Proxy(ICONS, { get: (o, key: string) => customIcons[key] ?? o[key] ?? "🏷️" });
+/** Kategori bawaan yang tidak bisa dihapus */
+const FIXED_CATS = new Set(["Gaji", "Tarik Tabungan"]);
+/** Pilihan simbol untuk kategori, anggaran & utang */
+const ICON_CHOICES = [
+  "🏠", "🛒", "🥬", "🍱", "🍽️", "☕", "🍼", "🧹", "👩‍🏫", "🏫", "🧸", "📖", "🎹", "⚽", "🎨", "🎮",
+  "📶", "📱", "💡", "💧", "🔥", "🧺", "🚗", "🏍️", "⛽", "🚌", "🛠️", "🔧", "💊", "🏥", "👶", "👵",
+  "👗", "👟", "💇", "💄", "🎁", "🕌", "🤲", "❤️", "✈️", "🏖️", "🎬", "🐱", "🌱", "📚", "🧾", "📦",
+  "💳", "🏦", "💰", "💼", "📈", "🪙", "🏧", "🛡️", "🏷️", "⭐",
+];
 
 const DAY = 86400000;
 const startToday = () => { const d = new Date(); d.setHours(12, 0, 0, 0); return d.getTime(); };
@@ -93,6 +106,7 @@ type Card = {
   /** jenis utang; data lama tanpa kolom ini = kartu kredit */ kind?: DebtKind | undefined;
   /** pinjaman: cicilan per bulan · kartu: rencana bayar per bulan (kosong = bayar penuh) */ installment?: number | undefined;
   /** bunga per bulan dalam persen, mis. 1.75 */ rate?: number | undefined;
+  /** simbol pilihan pengguna */ icon?: string | undefined;
 };
 const debtKind = (c: Card): DebtKind => c.kind ?? "kartu";
 /** Kategori anggaran yang dipakai saat membayar utang ini */
@@ -744,12 +758,34 @@ function Index() {
   const [form, setForm] = useState<Partial<Tx> | null>(null);
   const [editing, setEditing] = useState<Tx | null>(null);
   const [budgets, setBudgets] = useSyncedList("budgets", initialBudgets);
-  const [extraCatRows, setExtraCats] = useSyncedList<{ id: number; name: string }>("cats", []);
-  const extraCats = extraCatRows.map((c) => c.name);
-  const addCat = (name: string) => setExtraCats((p) => [...p, { id: Date.now(), name }]);
+  const [extraCatRows, setExtraCats] = useSyncedList<CatRow>("cats", []);
+  const extraCats = extraCatRows.filter((c) => !c.iconOnly).map((c) => c.name);
+  const addCat = (name: string, icon?: string) => setExtraCats((p) => [...p.filter((r) => r.name !== name), { id: Date.now(), name, icon }]);
   const [cards, setCards] = useSyncedList("cards", initialCards);
   const [alarm, setAlarm] = useState<string | null>(null);
   const cats = [...budgets.map((b) => b.name), ...extraCats.filter((c) => !budgets.some((b) => b.name === c))];
+  // simbol pilihan pengguna berlaku di seluruh aplikasi
+  customIcons = useMemo(() => {
+    const m: Record<string, string> = {};
+    extraCatRows.forEach((r) => { if (r.icon) m[r.name] = r.icon; });
+    budgets.forEach((b) => { if (b.icon) m[b.name] = b.icon; });
+    return m;
+  }, [extraCatRows, budgets]);
+  const setCatIcon = (name: string, icon: string) => {
+    if (budgets.some((b) => b.name === name)) setBudgets((p) => p.map((b) => (b.name === name ? { ...b, icon } : b)));
+    else if (extraCatRows.some((r) => r.name === name)) setExtraCats((p) => p.map((r) => (r.name === name ? { ...r, icon } : r)));
+    else setExtraCats((p) => [...p, { id: Date.now(), name, icon, iconOnly: true }]);
+  };
+  /** Hapus kategori (dan pos anggarannya bila ada). Transaksi lama tetap tersimpan. */
+  const deleteCat = (name: string) => {
+    if (FIXED_CATS.has(name)) return false;
+    const b = budgets.find((x) => x.name === name);
+    const msg = b ? `"${name}" juga pos anggaran. Hapus kategori sekaligus pos anggarannya?\nTransaksi lama tetap tersimpan.` : `Hapus kategori "${name}"?\nTransaksi lama tetap tersimpan.`;
+    if (!confirm(msg)) return false;
+    if (b) setBudgets((p) => p.filter((x) => x.id !== b.id));
+    setExtraCats((p) => p.filter((r) => r.name !== name));
+    return true;
+  };
   // Saldo target tabungan = saldo awal + setoran − penarikan dari transaksi
   const goalsView = useMemo(() => goals.map((g) => ({ ...g, saved: goalSaved(g, txs) })), [goals, txs]);
 
@@ -847,7 +883,7 @@ function Index() {
             <InstallBanner />
             {dueSoon.map(({ c, st }) => (
               <button key={c.id} onClick={() => setTab("kartu")} className={`w-full text-left rounded-2xl border p-3 flex items-center gap-3 ${st.daysLeft < 0 ? "border-destructive/50 bg-destructive/5" : "border-amber-400/60 bg-amber-50 dark:bg-amber-950/20"}`}>
-                <span className="text-2xl">{st.kind === "kartu" ? "💳" : "🏦"}</span>
+                <span className="text-2xl">{c.icon ?? (st.kind === "kartu" ? "💳" : "🏦")}</span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold truncate">{c.name} · {statusText(st)}</span>
                   <span className="block text-xs text-muted-foreground">{st.kind === "kartu" ? "Tagihan" : "Cicilan"} {rp(st.sisa)} · jatuh tempo {fmtFull(st.due.getTime())}</span>
@@ -899,7 +935,7 @@ function Index() {
         ) : tab === "analisis" ? (
           <Analysis txs={txs} budgets={budgets} goals={goalsView} cards={cards} />
         ) : tab === "anggaran" ? (
-          <Budgets budgets={budgets} setBudgets={setBudgets} txs={txs} cards={cards} goals={goals} onAdd={(cat) => setForm({ kind: "Pengeluaran", cat })} onEdit={setEditing} />
+          <Budgets budgets={budgets} setBudgets={setBudgets} extraCats={extraCatRows.filter((r) => !r.iconOnly)} onDeleteCat={deleteCat} onSetIcon={setCatIcon} txs={txs} cards={cards} goals={goals} onAdd={(cat) => setForm({ kind: "Pengeluaran", cat })} onEdit={setEditing} />
         ) : tab === "kartu" ? (
           <Debts cards={cards} setCards={setCards} txs={txs} setTxs={setTxs} onAdd={(id) => setForm({ kind: "Pengeluaran", viaCard: id })} onEdit={setEditing} />
         ) : (
@@ -911,10 +947,33 @@ function Index() {
             +
           </button>
         )}
-        {form && <TxForm preset={form} cats={cats} cards={cards} goals={goalsView} onAddCat={addCat} onClose={() => setForm(null)} onSave={saveNew} />}
-        {editing && <TxForm initial={editing} cats={cats} cards={cards} goals={goalsView} onAddCat={addCat} onClose={() => setEditing(null)}
+        {form && <TxForm preset={form} cats={cats} cards={cards} goals={goalsView} onAddCat={addCat} onDeleteCat={deleteCat} onSetIcon={setCatIcon} onClose={() => setForm(null)} onSave={saveNew} />}
+        {editing && <TxForm initial={editing} cats={cats} cards={cards} goals={goalsView} onAddCat={addCat} onDeleteCat={deleteCat} onSetIcon={setCatIcon} onClose={() => setEditing(null)}
           onDelete={() => { if (confirm("Hapus transaksi ini?")) { setTxs((p) => p.filter((x) => x.id !== editing.id)); setEditing(null); } }}
           onSave={(t) => { setTxs((p) => p.map((x) => (x.id === editing.id ? { ...x, ...t, date: fmtDate(t.ts) } : x))); setEditing(null); }} />}
+      </div>
+    </div>
+  );
+}
+
+/** Pemilih simbol: pilih dari daftar atau ketik emoji sendiri */
+function IconPicker({ title, value, onPick, onClose }: { title: string; value: string; onPick: (icon: string) => void; onClose: () => void }) {
+  const [custom, setCustom] = useState("");
+  return (
+    <div className="rounded-2xl border bg-background p-3 space-y-2 shadow-lg">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-semibold min-w-0 truncate">{title}</p>
+        <button type="button" onClick={onClose} className="text-xs text-muted-foreground">Tutup</button>
+      </div>
+      <div className="grid grid-cols-8 gap-1">
+        {ICON_CHOICES.map((ic) => (
+          <button type="button" key={ic} onClick={() => onPick(ic)} aria-label={`Pilih simbol ${ic}`}
+            className={`aspect-square rounded-lg text-xl grid place-items-center hover:bg-muted ${value === ic ? "bg-primary/15 ring-2 ring-primary" : ""}`}>{ic}</button>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <input value={custom} onChange={(e) => setCustom(e.target.value)} maxLength={8} placeholder="atau ketik emoji lain…" className="flex-1 min-w-0 rounded-xl border px-3 py-1.5 text-sm bg-transparent" />
+        <button type="button" disabled={!custom.trim()} onClick={() => onPick(custom.trim())} className="rounded-xl border px-3 text-xs font-medium disabled:opacity-40">Pakai</button>
       </div>
     </div>
   );
@@ -948,7 +1007,7 @@ function Picker({ label, options, value, onChange }: { label: string; options: [
 }
 
 type TxInput = Omit<Tx, "id" | "date">;
-function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onClose, onSave }: { initial?: Tx; preset?: Partial<Tx>; onDelete?: () => void; cats: string[]; cards: Card[]; goals: Goal[]; onAddCat: (c: string) => void; onClose: () => void; onSave: (t: TxInput) => void }) {
+function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onDeleteCat, onSetIcon, onClose, onSave }: { initial?: Tx; preset?: Partial<Tx>; onDelete?: () => void; cats: string[]; cards: Card[]; goals: Goal[]; onAddCat: (c: string, icon?: string) => void; onDeleteCat: (c: string) => boolean; onSetIcon: (c: string, icon: string) => void; onClose: () => void; onSave: (t: TxInput) => void }) {
   const base: Partial<Tx> = initial ?? preset ?? {};
   const debtCats = new Set(cards.map(payCatOf));
   const listFor = (k: Kind) => (k === "Pemasukan" ? ["Gaji", WITHDRAW, ...cats.filter((c) => c !== "Gaji" && c !== "Tabungan" && !debtCats.has(c))] : cats);
@@ -958,6 +1017,9 @@ function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onClo
   const [kind, setKind] = useState<Kind>(base.kind ?? "Pengeluaran");
   const [cat, setCat] = useState<Cat>(base.cat ?? listFor(base.kind ?? "Pengeluaran")[0] ?? "");
   const [newCat, setNewCat] = useState("");
+  const [newIcon, setNewIcon] = useState("🏷️");
+  const [manage, setManage] = useState(false);
+  const [iconFor, setIconFor] = useState<string | null>(null); // nama kategori, atau "__new" untuk kategori baru
   const [by, setBy] = useState<Member>(base.by ?? "Suami");
   const [note, setNote] = useState(base.note ?? "");
   const [payWith, setPayWith] = useState<number | null>(base.viaCard ?? null);
@@ -1038,17 +1100,42 @@ function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onClo
           <div className="grid grid-cols-2 gap-2">{(["Pengeluaran", "Pemasukan"] as const).map((k) => (
             <button type="button" key={k} onClick={() => { setKind(k); const l = listFor(k); if (!l.includes(cat)) setCat(l[0] ?? ""); }} className={pill(kind === k)}>{k}</button>
           ))}</div></div>
-        <div><p className="text-xs text-muted-foreground mb-1">Kategori</p>
-          <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto">{list.map((c) => <button type="button" key={c} onClick={() => setCat(c)} className={pill(cat === c) + " px-3"}>{ICON[c]} {c}</button>)}</div>
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <p className="text-xs text-muted-foreground">Kategori</p>
+            <button type="button" onClick={() => { setManage((v) => !v); setIconFor(null); }} className="text-[11px] font-semibold text-primary">{manage ? "✓ Selesai" : "✏️ Kelola kategori"}</button>
+          </div>
+          {manage && <p className="text-[11px] text-muted-foreground mb-1.5">Ketuk simbol untuk menggantinya, ketuk × untuk menghapus kategori.</p>}
+          <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto">
+            {list.map((c) => manage ? (
+              <span key={c} className="inline-flex items-center rounded-xl border text-sm">
+                <button type="button" onClick={() => setIconFor(c)} aria-label={`Ganti simbol ${c}`} className={`pl-2.5 pr-1 py-1.5 text-base rounded-l-xl hover:bg-muted ${iconFor === c ? "bg-primary/15" : ""}`}>{ICON[c]}</button>
+                <span className="pr-2">{c}</span>
+                {!FIXED_CATS.has(c) && (
+                  <button type="button" aria-label={`Hapus kategori ${c}`} onClick={() => { if (onDeleteCat(c) && cat === c) setCat(list.find((x) => x !== c) ?? ""); }} className="px-2 py-1.5 text-destructive font-semibold border-l rounded-r-xl hover:bg-destructive/10">×</button>
+                )}
+              </span>
+            ) : (
+              <button type="button" key={c} onClick={() => setCat(c)} className={pill(cat === c) + " px-3"}>{ICON[c]} {c}</button>
+            ))}
+          </div>
+          {iconFor && iconFor !== "__new" && (
+            <div className="mt-2"><IconPicker title={`Simbol untuk "${iconFor}"`} value={ICON[iconFor] as string} onClose={() => setIconFor(null)} onPick={(ic) => { onSetIcon(iconFor, ic); setIconFor(null); }} /></div>
+          )}
           <div className="mt-2 flex gap-2">
-            <input value={newCat} onChange={(e) => setNewCat(e.target.value)} placeholder="Kategori baru…" className="flex-1 rounded-xl border px-3 py-2 text-sm bg-transparent" />
-            <button type="button" onClick={() => { const c = newCat.trim(); if (!c) return; if (!cats.includes(c)) onAddCat(c); setCat(c); setNewCat(""); }} className="rounded-xl border px-3 text-sm font-medium">+ Tambah</button>
-          </div></div>
+            <button type="button" onClick={() => setIconFor(iconFor === "__new" ? null : "__new")} aria-label="Pilih simbol kategori baru" className="shrink-0 w-11 rounded-xl border text-lg">{newIcon}</button>
+            <input value={newCat} onChange={(e) => setNewCat(e.target.value)} placeholder="Kategori baru…" className="flex-1 min-w-0 rounded-xl border px-3 py-2 text-sm bg-transparent" />
+            <button type="button" onClick={() => { const c = newCat.trim(); if (!c) return; if (!cats.includes(c)) onAddCat(c, newIcon === "🏷️" ? undefined : newIcon); else if (newIcon !== "🏷️") onSetIcon(c, newIcon); setCat(c); setNewCat(""); setNewIcon("🏷️"); setIconFor(null); }} className="rounded-xl border px-3 text-sm font-medium">+ Tambah</button>
+          </div>
+          {iconFor === "__new" && (
+            <div className="mt-2"><IconPicker title="Simbol untuk kategori baru" value={newIcon} onClose={() => setIconFor(null)} onPick={(ic) => { setNewIcon(ic); setIconFor(null); }} /></div>
+          )}
+        </div>
 
-        {isPayCard && <Picker label="Utang yang dibayar" options={payTargets.map((c) => [c.id, `${debtKind(c) === "kartu" ? "💳" : "🏦"} ${c.name}`])} value={debtId} onChange={setCardId} />}
+        {isPayCard && <Picker label="Utang yang dibayar" options={payTargets.map((c) => [c.id, `${c.icon ?? (debtKind(c) === "kartu" ? "💳" : "🏦")} ${c.name}`])} value={debtId} onChange={setCardId} />}
         {(isSaving || isWithdraw) && <Picker label={isSaving ? "Masuk ke target tabungan" : "Diambil dari target tabungan"} options={goals.map((g) => [g.id, `🏦 ${g.name} · ${rp(g.saved)}`])} value={goalId} onChange={setGoalId} />}
         {kind === "Pengeluaran" && !isPayCard && !isSaving && cardsOnly.length > 0 && (
-          <Picker label="Dibayar pakai" options={[[null, "💵 Tunai / Debit"], ...cardsOnly.map((c): [number, string] => [c.id, `💳 ${c.name}`])]} value={payWith} onChange={setPayWith} />
+          <Picker label="Dibayar pakai" options={[[null, "💵 Tunai / Debit"], ...cardsOnly.map((c): [number, string] => [c.id, `${c.icon ?? "💳"} ${c.name}`])]} value={payWith} onChange={setPayWith} />
         )}
         <p className="text-[11px] text-muted-foreground -mt-2">
           {isPayCard ? `→ Mengurangi sisa utang ${cardName(debtId)} & saldo kas. Tercatat di anggaran ${cat}.`
@@ -1183,11 +1270,13 @@ function Goals({ goals, setGoals, txs, setTxs, onEdit }: { goals: Goal[]; setGoa
   );
 }
 
-function Budgets({ budgets, setBudgets, txs, cards, goals, onAdd, onEdit }: { budgets: Budget[]; setBudgets: React.Dispatch<React.SetStateAction<Budget[]>>; txs: Tx[]; cards: Card[]; goals: Goal[]; onAdd: (cat: string) => void; onEdit: (t: Tx) => void }) {
+function Budgets({ budgets, setBudgets, extraCats, onDeleteCat, onSetIcon, txs, cards, goals, onAdd, onEdit }: { budgets: Budget[]; setBudgets: React.Dispatch<React.SetStateAction<Budget[]>>; extraCats: CatRow[]; onDeleteCat: (c: string) => boolean; onSetIcon: (c: string, icon: string) => void; txs: Tx[]; cards: Card[]; goals: Goal[]; onAdd: (cat: string) => void; onEdit: (t: Tx) => void }) {
   const [name, setName] = useState("");
   const [amt, setAmt] = useState("");
   const [edit, setEdit] = useState<Budget | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
+  const [iconFor, setIconFor] = useState<string | null>(null); // nama kategori / "__new"
+  const [newIcon, setNewIcon] = useState("🏷️");
   // Anggaran itu bulanan → yang dihitung hanya pengeluaran bulan berjalan (tunai, pakai kartu, setoran tabungan, pelunasan kartu)
   const nowD = new Date();
   const thisMonth = txs.filter((t) => { const d = new Date(t.ts); return t.kind === "Pengeluaran" && d.getMonth() === nowD.getMonth() && d.getFullYear() === nowD.getFullYear(); }).sort((a, b) => b.ts - a.ts);
@@ -1224,12 +1313,13 @@ function Budgets({ budgets, setBudgets, txs, cards, goals, onAdd, onEdit }: { bu
           return (
             <li key={b.id} className="rounded-2xl border p-3">
               <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3">
-                <span className="text-lg">{ICON[b.name]}</span>
+                <button onClick={() => setIconFor(iconFor === b.name ? null : b.name)} aria-label={`Ganti simbol ${b.name}`} title="Ganti simbol" className="size-9 rounded-xl bg-muted grid place-items-center text-lg hover:ring-2 hover:ring-primary/40">{ICON[b.name]}</button>
                 <div className="min-w-0"><p className="text-sm font-medium truncate">{b.name}</p>{b.note && <p className="text-[11px] text-muted-foreground truncate">{b.note}</p>}</div>
                 <div className="text-right"><p className="text-sm font-semibold">{rp(b.amount)}</p>
                   <button onClick={() => setEdit(b)} className="text-[11px] text-muted-foreground hover:text-foreground mr-2">Ubah</button>
-                  <button onClick={() => confirm(`Hapus anggaran "${b.name}"?`) && setBudgets((p) => p.filter((x) => x.id !== b.id))} className="text-[11px] text-muted-foreground hover:text-destructive">Hapus</button></div>
+                  <button onClick={() => onDeleteCat(b.name)} className="text-[11px] text-muted-foreground hover:text-destructive">Hapus</button></div>
               </div>
+              {iconFor === b.name && <div className="mt-2"><IconPicker title={`Simbol untuk "${b.name}"`} value={ICON[b.name] as string} onClose={() => setIconFor(null)} onPick={(ic) => { setBudgets((p) => p.map((x) => (x.id === b.id ? { ...x, icon: ic } : x))); setIconFor(null); }} /></div>}
               <div className="mt-2 h-1.5 rounded-full bg-muted overflow-hidden"><div className={`h-full ${over ? "bg-destructive" : "bg-income"}`} style={{ width: `${pct}%` }} /></div>
               <p className={`mt-1 text-[11px] ${over ? "text-destructive" : "text-muted-foreground"}`}>
                 Terpakai {rp(sp)}{over ? " · melebihi anggaran!" : ` · sisa ${rp(b.amount - sp)}`}{viaCard > 0 && ` · ${rp(viaCard)} pakai kartu`}
@@ -1253,9 +1343,31 @@ function Budgets({ budgets, setBudgets, txs, cards, goals, onAdd, onEdit }: { bu
           );
         })}
       </ul>
-      <form onSubmit={(e) => { e.preventDefault(); const a = Number(amt.replace(/\D/g, "")); if (name.trim() && a > 0) { setBudgets((p) => [...p, { id: Date.now(), name: name.trim(), amount: a }]); setName(""); setAmt(""); } }} className="rounded-2xl border border-dashed p-4 space-y-2">
+      {extraCats.length > 0 && (
+        <section className="rounded-2xl border p-3 space-y-2">
+          <p className="font-semibold text-sm">Kategori lain (tanpa anggaran)</p>
+          <ul className="space-y-1.5">
+            {extraCats.map((r) => (
+              <li key={r.id}>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => setIconFor(iconFor === r.name ? null : r.name)} aria-label={`Ganti simbol ${r.name}`} className="size-8 rounded-lg bg-muted grid place-items-center text-base">{ICON[r.name]}</button>
+                  <span className="flex-1 min-w-0 truncate text-sm">{r.name}</span>
+                  <span className="text-[11px] text-muted-foreground">{rp(spent(r.name))} bln ini</span>
+                  <button onClick={() => onDeleteCat(r.name)} className="text-[11px] text-muted-foreground hover:text-destructive">Hapus</button>
+                </div>
+                {iconFor === r.name && <div className="mt-2"><IconPicker title={`Simbol untuk "${r.name}"`} value={ICON[r.name] as string} onClose={() => setIconFor(null)} onPick={(ic) => { onSetIcon(r.name, ic); setIconFor(null); }} /></div>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <form onSubmit={(e) => { e.preventDefault(); const a = Number(amt.replace(/\D/g, "")); if (name.trim() && a > 0) { setBudgets((p) => [...p, { id: Date.now(), name: name.trim(), amount: a, icon: newIcon === "🏷️" ? undefined : newIcon }]); setName(""); setAmt(""); setNewIcon("🏷️"); setIconFor(null); } }} className="rounded-2xl border border-dashed p-4 space-y-2">
         <p className="font-semibold text-sm">Tambah Pos Anggaran / Kategori</p>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nama, mis. Servis Mobil" className="w-full rounded-xl border px-3 py-2 text-sm bg-transparent" />
+        <div className="flex gap-2">
+          <button type="button" onClick={() => setIconFor(iconFor === "__new" ? null : "__new")} aria-label="Pilih simbol pos anggaran baru" className="shrink-0 w-11 rounded-xl border text-lg">{newIcon}</button>
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nama, mis. Servis Mobil" className="flex-1 min-w-0 rounded-xl border px-3 py-2 text-sm bg-transparent" />
+        </div>
+        {iconFor === "__new" && <IconPicker title="Simbol untuk pos anggaran baru" value={newIcon} onClose={() => setIconFor(null)} onPick={(ic) => { setNewIcon(ic); setIconFor(null); }} />}
         <input inputMode="numeric" value={amt} onChange={(e) => setAmt(e.target.value)} placeholder="Anggaran per bulan (Rp)" className="w-full rounded-xl border px-3 py-2 text-sm bg-transparent" />
         <button className="w-full rounded-xl bg-primary text-primary-foreground py-2 text-sm font-semibold">Tambah</button>
       </form>
@@ -1832,6 +1944,7 @@ function Debts({ cards, setCards, txs, setTxs, onAdd, onEdit }: { cards: Card[];
   const [edit, setEdit] = useState<number | null>(null);
   const [newBill, setNewBill] = useState<number | null>(null);
   const [adding, setAdding] = useState<DebtKind | null>(null);
+  const [iconFor, setIconFor] = useState<number | null>(null);
   const upd = (id: number, f: (c: Card) => Card) => setCards((p) => p.map((c) => (c.id === id ? f(c) : c)));
   const all = cards.map((c) => ({ c, st: debtStatus(c, txs) }));
   const active = all.filter(({ st }) => st.total > 0);
@@ -1899,11 +2012,12 @@ function Debts({ cards, setCards, txs, setTxs, onAdd, onEdit }: { cards: Card[];
         return (
           <section key={c.id} className="rounded-2xl border p-4 space-y-3">
             <div className="flex items-center gap-2">
-              <span className="text-xl">{ui.icon}</span>
+              <button onClick={() => setIconFor(iconFor === c.id ? null : c.id)} aria-label={`Ganti simbol ${c.name}`} title="Ganti simbol" className="size-10 shrink-0 rounded-xl bg-muted grid place-items-center text-xl hover:ring-2 hover:ring-primary/40">{c.icon ?? ui.icon}</button>
               <div className="flex-1 min-w-0"><p className="font-semibold truncate">{c.name}</p><p className="text-[10px] text-muted-foreground">{ui.label}{c.rate ? ` · bunga ${rateStr(c.rate)}%/bln` : ""}</p></div>
               <button onClick={() => setEdit(c.id)} className="text-xs text-muted-foreground hover:text-foreground">Ubah</button>
               <button onClick={() => confirm(`Hapus utang "${c.name}"?`) && setCards((p) => p.filter((x) => x.id !== c.id))} className="text-xs text-muted-foreground hover:text-destructive">Hapus</button>
             </div>
+            {iconFor === c.id && <IconPicker title={`Simbol untuk "${c.name}"`} value={c.icon ?? ui.icon} onClose={() => setIconFor(null)} onPick={(ic) => { upd(c.id, (x) => ({ ...x, icon: ic })); setIconFor(null); }} />}
 
             <div>
               <div className="flex items-baseline justify-between gap-2">
