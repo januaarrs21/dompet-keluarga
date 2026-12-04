@@ -1391,16 +1391,19 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
     const row = incomeRows.find((r) => r.incomeFor === m);
     const h = histIncome(m);
     const own = budgets.filter((b) => ownerOf(b) === m);
-    return { m, income: row?.amount ?? h.value, manual: row != null, label: row ? "diisi manual" : h.label, alloc: own.reduce((s, b) => s + b.amount, 0), used: own.reduce((s, b) => s + spent(b.name), 0), count: own.length };
+    return {
+      m, income: row?.amount ?? h.value, manual: row != null, label: row ? "diisi manual" : h.label, count: own.length,
+      alloc: own.reduce((s, b) => s + b.amount, 0),                    // anggaran pos milik anggota ini
+      used: own.reduce((s, b) => s + spent(b.name), 0),                // transaksi bulan ini di pos tersebut
+      actualInc: txs.filter((t) => t.ts >= mStart && isRealIncome(t) && t.by === m).reduce((s, t) => s + t.amount, 0), // pemasukan bulan ini
+    };
   });
-  const byM = (m: Member) => est.find((e) => e.m === m)!;
-  const fam = byM("Keluarga");
-  const famGap = Math.max(0, fam.alloc - fam.income); // pos Keluarga yang ditanggung bersama
-  const incSI = byM("Suami").income + byM("Istri").income;
-  const shareOf = (m: Member) => (m === "Keluarga" || !famGap ? 0 : incSI > 0 ? (famGap * (m === "Suami" ? byM("Suami").income : byM("Istri").income)) / incSI : famGap / 2);
-  const totInc = est.reduce((s, e) => s + e.income, 0);
-  const totAlloc = est.reduce((s, e) => s + e.alloc, 0);
-  const totNet = totInc - totAlloc;
+  const tot = {
+    income: est.reduce((s, e) => s + e.income, 0), alloc: est.reduce((s, e) => s + e.alloc, 0),
+    used: est.reduce((s, e) => s + e.used, 0), actualInc: est.reduce((s, e) => s + e.actualInc, 0),
+  };
+  const totNet = tot.income - tot.alloc;
+  const daysInMonth = new Date(nowD.getFullYear(), nowD.getMonth() + 1, 0).getDate();
   const noBudget = [...new Set(thisMonth.map((t) => t.cat))].filter((c) => !budgets.some((b) => b.name === c));
   return (
     <main className="px-5 space-y-4">
@@ -1411,17 +1414,15 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
         <div className="mt-3 h-2 rounded-full bg-primary-foreground/20 overflow-hidden"><div className="h-full bg-background" style={{ width: `${Math.min(100, (used / (total || 1)) * 100)}%` }} /></div>
         <p className="text-xs mt-1.5">Terpakai bulan ini {rp(used)} · Sisa {rp(total - used)}</p>
       </section>
-      {/* Alokasi per anggota: estimasi pemasukan vs anggaran */}
+      {/* Rencana vs realisasi per anggota: sesuai anggaran masing-masing, tanpa pembagian proporsional */}
       <section className="rounded-2xl border p-4 space-y-3">
-        <div className="flex items-baseline justify-between gap-2">
-          <h3 className="font-semibold text-sm">Estimasi Pemasukan vs Anggaran</h3>
-          <span className="text-[10px] text-muted-foreground">per bulan</span>
+        <div>
+          <h3 className="font-semibold text-sm">Rencana vs Realisasi per Anggota</h3>
+          <p className="text-[10px] text-muted-foreground">Rencana = estimasi pemasukan & anggaran per bulan · Realisasi = transaksi bulan ini s.d. {nowD.getDate()} {MONTHS[nowD.getMonth()]} (hari ke-{nowD.getDate()} dari {daysInMonth})</p>
+          <p className="text-[10px] text-muted-foreground">Kolom <b className="text-foreground">+/−</b>: <span className="text-income font-semibold">hijau</span> = lebih baik dari rencana (pemasukan lebih / anggaran masih sisa), <span className="text-destructive font-semibold">merah</span> = kurang dari rencana (pemasukan kurang / pengeluaran melebihi anggaran).</p>
         </div>
         {est.map((e) => {
-          const share = shareOf(e.m);
-          // kekurangan pos Keluarga sudah dibagikan ke Suami & Istri, jadi tidak dihitung dua kali
-          const net = e.m === "Keluarga" ? e.income - e.alloc + famGap : e.income - e.alloc - share;
-          const pct = e.income > 0 ? Math.min(100, ((e.alloc + share) / e.income) * 100) : e.alloc > 0 ? 100 : 0;
+          const usedPct = e.alloc > 0 ? Math.min(100, (e.used / e.alloc) * 100) : e.used > 0 ? 100 : 0;
           return (
             <div key={e.m} className="rounded-xl bg-muted/40 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -1436,22 +1437,28 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
                   <button type="button" onClick={() => setEditInc(null)} className="rounded-xl border px-2 text-[11px]">Batal</button>
                 </form>
               )}
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div><p className="text-[10px] text-muted-foreground">Pemasukan</p><p className="text-[13px] font-bold text-income">{rp(e.income)}</p><p className="text-[9px] text-muted-foreground">{e.label}</p></div>
-                <div><p className="text-[10px] text-muted-foreground">Anggaran</p><p className="text-[13px] font-bold">{rp(e.alloc)}</p><p className="text-[9px] text-muted-foreground">{e.count} pos · terpakai {short(e.used)}</p></div>
-                <div><p className="text-[10px] text-muted-foreground">Sisa rencana</p><p className={`text-[13px] font-bold ${net >= 0 ? "text-income" : "text-destructive"}`}>{rp(net)}</p>
-                  <p className="text-[9px] text-muted-foreground">{share > 0 ? `termasuk tanggungan keluarga ${short(share)}` : e.m === "Keluarga" && famGap > 0 ? `kurang ${short(famGap)}, dibagi ke Suami & Istri` : " "}</p></div>
+              <p className="text-[10px] text-muted-foreground">Estimasi pemasukan {e.label} · {e.count} pos anggaran</p>
+              <PlanTable income={e.income} alloc={e.alloc} actualInc={e.actualInc} used={e.used} />
+              <div>
+                <div className="h-1.5 rounded-full bg-muted overflow-hidden"><div className={`h-full ${e.used > e.alloc ? "bg-destructive" : usedPct >= 85 ? "bg-amber-500" : "bg-income"}`} style={{ width: `${usedPct}%` }} /></div>
+                <p className={`mt-1 text-[10px] ${e.used > e.alloc ? "text-destructive" : "text-muted-foreground"}`}>
+                  {e.alloc === 0 && e.used === 0 ? "Belum ada pos anggaran untuk anggota ini."
+                    : e.used > e.alloc ? `Pengeluaran melebihi anggaran ${rp(e.used - e.alloc)}`
+                    : `Terpakai ${Math.round(usedPct)}% anggaran · sisa ${rp(e.alloc - e.used)}`}
+                </p>
               </div>
-              <div className="h-1.5 rounded-full bg-muted overflow-hidden"><div className={`h-full ${pct >= 100 ? "bg-destructive" : pct >= 85 ? "bg-amber-500" : "bg-income"}`} style={{ width: `${pct}%` }} /></div>
             </div>
           );
         })}
-        <div className={`rounded-xl border p-3 text-xs space-y-1 ${totNet >= 0 ? "border-income/40 bg-income/5" : "border-destructive/50 bg-destructive/5"}`}>
-          <p className="font-semibold">{totNet >= 0 ? "✅" : "⚠️"} Total: pemasukan {rp(totInc)} − anggaran {rp(totAlloc)} = <span className={totNet >= 0 ? "text-income" : "text-destructive"}>{rp(totNet)}</span></p>
-          <p className="text-muted-foreground">{totNet >= 0
-            ? `Anggaran tertutup estimasi pemasukan. Sisa ${rp(totNet)}/bulan bisa langsung disetor ke tabungan atau untuk mempercepat pelunasan utang.`
-            : `Anggaran melebihi estimasi pemasukan ${rp(-totNet)}/bulan. Kurangi pos yang paling besar atau tunda pos yang tidak mendesak.`}</p>
-          {famGap > 0 && <p className="text-muted-foreground">Pos Keluarga yang ditanggung bersama {rp(famGap)}: Suami {rp(shareOf("Suami"))} · Istri {rp(shareOf("Istri"))}{incSI > 0 ? " (sesuai porsi pemasukan)" : " (dibagi rata)"}.</p>}
+        <div className={`rounded-xl border p-3 space-y-2 ${totNet >= 0 ? "border-income/40 bg-income/5" : "border-destructive/50 bg-destructive/5"}`}>
+          <p className="text-xs font-semibold">Total seluruh anggota</p>
+          <PlanTable income={tot.income} alloc={tot.alloc} actualInc={tot.actualInc} used={tot.used} />
+          <p className="text-[11px] text-muted-foreground">{totNet >= 0
+            ? `✅ Rencana: anggaran tertutup estimasi pemasukan, sisa ${rp(totNet)}/bulan bisa disetor ke tabungan atau untuk mempercepat pelunasan utang.`
+            : `⚠️ Rencana: anggaran melebihi estimasi pemasukan ${rp(-totNet)}/bulan. Kurangi pos yang paling besar atau tunda pos yang tidak mendesak.`}</p>
+          <p className={`text-[11px] ${tot.used > tot.alloc ? "text-destructive" : "text-muted-foreground"}`}>{tot.used > tot.alloc
+            ? `⚠️ Realisasi: pengeluaran bulan ini sudah melebihi anggaran ${rp(tot.used - tot.alloc)}.`
+            : `Realisasi: sisa anggaran bulan ini ${rp(tot.alloc - tot.used)} untuk ${daysInMonth - nowD.getDate()} hari lagi.`}</p>
         </div>
       </section>
 
@@ -1547,6 +1554,40 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
         <button className="w-full rounded-xl bg-primary text-primary-foreground py-2 text-sm font-semibold">Tambah</button>
       </form>
     </main>
+  );
+}
+
+/** Tabel rencana vs realisasi; kolom +/− hijau = menguntungkan, merah = kurang/lebih dari rencana */
+function PlanTable({ income, alloc, actualInc, used }: { income: number; alloc: number; actualInc: number; used: number }) {
+  const rows = [
+    { l: "Masuk", plan: income, real: actualInc, diff: actualInc - income },
+    { l: "Keluar", plan: alloc, real: used, diff: alloc - used },
+    { l: "Sisa", plan: income - alloc, real: actualInc - used, diff: actualInc - used - (income - alloc), strong: true },
+  ];
+  const num = (n: number) => (n < 0 ? "−" : "") + Math.abs(Math.round(n)).toLocaleString("id-ID");
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-[10px] min-[380px]:text-[11px] tabular-nums">
+        <thead>
+          <tr className="text-[10px] text-muted-foreground">
+            <th className="text-left font-normal pb-1">dalam Rp</th>
+            <th className="text-right font-normal pb-1 pl-2">Rencana</th>
+            <th className="text-right font-normal pb-1 pl-2">Realisasi</th>
+            <th className="text-right font-normal pb-1 pl-2">+ / −</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.l} className={`border-t ${r.strong ? "font-semibold" : ""}`}>
+              <td className="py-1.5 pr-1 text-left">{r.l}</td>
+              <td className={`py-1.5 pl-1.5 text-right whitespace-nowrap ${r.strong && r.plan < 0 ? "text-destructive" : ""}`}>{num(r.plan)}</td>
+              <td className={`py-1.5 pl-1.5 text-right whitespace-nowrap ${r.strong && r.real < 0 ? "text-destructive" : ""}`}>{num(r.real)}</td>
+              <td className={`py-1.5 pl-1.5 text-right whitespace-nowrap ${r.diff > 0 ? "text-income" : r.diff < 0 ? "text-destructive" : "text-muted-foreground"}`}>{r.diff > 0 ? "+" : ""}{num(r.diff)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
