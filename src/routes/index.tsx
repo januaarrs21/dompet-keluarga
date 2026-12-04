@@ -29,9 +29,11 @@ const MEMBER_BG: Record<Member, string> = { Suami: "bg-suami", Istri: "bg-istri"
 const memberBg = (m: string) => MEMBER_BG[m as Member] ?? "bg-muted-foreground";
 type Kind = "Pemasukan" | "Pengeluaran";
 type Cat = string;
-type Budget = { id: number; name: string; amount: number; note?: string | undefined; /** simbol pilihan pengguna */ icon?: string | undefined };
+type Budget = { id: number; name: string; amount: number; note?: string | undefined; /** simbol pilihan pengguna */ icon?: string | undefined; /** penanggung pos ini; kosong = Keluarga */ owner?: Member | undefined };
 /** Kategori tambahan (tanpa anggaran). iconOnly = hanya menyimpan simbol untuk kategori bawaan (mis. Gaji) */
-type CatRow = { id: number; name: string; icon?: string | undefined; iconOnly?: boolean | undefined };
+type CatRow = { id: number; name: string; icon?: string | undefined; iconOnly?: boolean | undefined;
+  /** baris pengaturan: estimasi pemasukan per bulan milik anggota ini (bukan kategori) */ incomeFor?: Member | undefined; amount?: number | undefined };
+const isCatRow = (r: CatRow) => !r.iconOnly && !r.incomeFor;
 const k = (n: number) => n * 1000;
 const initialBudgets: Budget[] = [
   ["Mba", 5000], ["Ms Khansa", 1600], ["SPP", 600], ["Daycare", 1200], ["Catering Nadine", 240], ["Listrik", 500],
@@ -759,7 +761,11 @@ function Index() {
   const [editing, setEditing] = useState<Tx | null>(null);
   const [budgets, setBudgets] = useSyncedList("budgets", initialBudgets);
   const [extraCatRows, setExtraCats] = useSyncedList<CatRow>("cats", []);
-  const extraCats = extraCatRows.filter((c) => !c.iconOnly).map((c) => c.name);
+  const extraCats = extraCatRows.filter(isCatRow).map((c) => c.name);
+  const incomeRows = extraCatRows.filter((r) => r.incomeFor);
+  /** Simpan estimasi pemasukan manual per anggota (null = kembali pakai rata-rata riwayat) */
+  const setIncome = (m: Member, amount: number | null) =>
+    setExtraCats((p) => [...p.filter((r) => r.incomeFor !== m), ...(amount == null ? [] : [{ id: Date.now(), name: `__pemasukan_${m}`, incomeFor: m, amount }])]);
   const addCat = (name: string, icon?: string) => setExtraCats((p) => [...p.filter((r) => r.name !== name), { id: Date.now(), name, icon }]);
   const [cards, setCards] = useSyncedList("cards", initialCards);
   const [alarm, setAlarm] = useState<string | null>(null);
@@ -824,7 +830,6 @@ function Index() {
   const savedMonth = month.filter((t) => t.goalId != null).reduce((s, t) => s + (t.kind === "Pengeluaran" ? t.amount : -t.amount), 0);
   const balance = shown.reduce((s, t) => s + cashDelta(t), 0);
   const totalGoals = goalsView.reduce((s, g) => s + g.saved, 0);
-  const recent = [...shown].sort((a, b) => b.ts - a.ts).slice(0, 30);
   const saveNew = (t: TxInput) => { setTxs((p) => [{ ...t, id: Date.now(), date: fmtDate(t.ts) }, ...p]); setForm(null); };
 
   return (
@@ -849,7 +854,7 @@ function Index() {
         <nav className="mx-5 mb-4 grid grid-cols-5 rounded-xl bg-muted p-1 text-[12px] font-medium">
           {(["beranda", "anggaran", "kartu", "tabungan", "analisis"] as const).map((t) => (
             <button key={t} onClick={() => setTab(t)} className={`rounded-lg py-2 transition ${tab === t ? "bg-background shadow-sm" : "text-muted-foreground"}`}>
-              {{ beranda: "Beranda", anggaran: "Anggaran", kartu: "Utang", tabungan: "Tabungan", analisis: "Analisis" }[t]}
+              {{ beranda: "Transaksi", anggaran: "Anggaran", kartu: "Utang", tabungan: "Tabungan", analisis: "Analisis" }[t]}
             </button>
           ))}
         </nav>
@@ -909,33 +914,12 @@ function Index() {
               </button>
             )}
 
-            <section>
-              <h2 className="font-semibold mb-2">Riwayat Transaksi</h2>
-              <ul className="divide-y">
-                {shown.length === 0 && <li className="py-6 text-center text-sm text-muted-foreground">Belum ada transaksi.</li>}
-                {recent.map((t) => (
-                  <li key={t.id} onClick={() => setEditing(t)} title="Klik untuk ubah" className="cursor-pointer hover:bg-muted/50 rounded-lg -mx-2 px-2 py-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3">
-                    <span className="size-10 rounded-xl bg-muted grid place-items-center text-lg">{ICON[t.cat]}</span>
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium truncate">{t.note || t.cat}</p>
-                      <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-1.5">
-                        {t.cat} · {t.date}
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold text-primary-foreground ${memberBg(t.by)}`}>{t.by}</span>
-                        <TxTags t={t} cards={cards} goals={goals} />
-                      </p>
-                    </div>
-                    <span className={`text-sm font-semibold ${t.goalId != null ? "text-primary" : t.kind === "Pemasukan" ? "text-income" : "text-destructive"}`}>
-                      {t.kind === "Pemasukan" ? "+" : "−"}{rp(t.amount)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </section>
+            <TxHistory list={shown} cats={cats} cards={cards} goals={goals} onEdit={setEditing} who={filter} />
           </main>
         ) : tab === "analisis" ? (
           <Analysis txs={txs} budgets={budgets} goals={goalsView} cards={cards} />
         ) : tab === "anggaran" ? (
-          <Budgets budgets={budgets} setBudgets={setBudgets} extraCats={extraCatRows.filter((r) => !r.iconOnly)} onDeleteCat={deleteCat} onSetIcon={setCatIcon} txs={txs} cards={cards} goals={goals} onAdd={(cat) => setForm({ kind: "Pengeluaran", cat })} onEdit={setEditing} />
+          <Budgets budgets={budgets} setBudgets={setBudgets} extraCats={extraCatRows.filter(isCatRow)} incomeRows={incomeRows} onSetIncome={setIncome} onDeleteCat={deleteCat} onSetIcon={setCatIcon} txs={txs} cards={cards} goals={goals} onAdd={(cat) => setForm({ kind: "Pengeluaran", cat })} onEdit={setEditing} />
         ) : tab === "kartu" ? (
           <Debts cards={cards} setCards={setCards} txs={txs} setTxs={setTxs} onAdd={(id) => setForm({ kind: "Pengeluaran", viaCard: id })} onEdit={setEditing} />
         ) : (
@@ -953,6 +937,109 @@ function Index() {
           onSave={(t) => { setTxs((p) => p.map((x) => (x.id === editing.id ? { ...x, ...t, date: fmtDate(t.ts) } : x))); setEditing(null); }} />}
       </div>
     </div>
+  );
+}
+
+/* ---------- Riwayat transaksi + filter ---------- */
+type HistPeriod = "semua" | "bulan" | "lalu" | "3bln" | "rentang";
+const HIST_PERIODS: [HistPeriod, string][] = [["semua", "Semua"], ["bulan", "Bulan ini"], ["lalu", "Bulan lalu"], ["3bln", "3 bulan"], ["rentang", "Pilih tanggal"]];
+function TxHistory({ list, cats, cards, goals, onEdit, who }: { list: Tx[]; cats: string[]; cards: Card[]; goals: Goal[]; onEdit: (t: Tx) => void; who: string }) {
+  const [q, setQ] = useState("");
+  const [kind, setKind] = useState<"Semua" | Kind>("Semua");
+  const [cat, setCat] = useState("Semua");
+  const [period, setPeriod] = useState<HistPeriod>("semua");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [open, setOpen] = useState(false);
+  const [limit, setLimit] = useState(30);
+  const now = new Date();
+  const [a, z] = ((): [number, number] => {
+    switch (period) {
+      case "bulan": return [new Date(now.getFullYear(), now.getMonth(), 1).getTime(), Infinity];
+      case "lalu": return [new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime(), new Date(now.getFullYear(), now.getMonth(), 1).getTime() - 1];
+      case "3bln": return [new Date(now.getFullYear(), now.getMonth() - 2, 1).getTime(), Infinity];
+      case "rentang": return [from ? parseInput(from) : -Infinity, to ? parseInput(to, true) : Infinity];
+      default: return [-Infinity, Infinity];
+    }
+  })();
+  const ql = q.trim().toLowerCase();
+  const digits = ql.replace(/\D/g, "");
+  const res = list.filter((t) =>
+    t.ts >= a && t.ts <= z && (kind === "Semua" || t.kind === kind) && (cat === "Semua" || t.cat === cat) &&
+    (!ql || `${t.note} ${t.cat} ${t.by} ${t.date}`.toLowerCase().includes(ql) || (digits.length >= 3 && String(t.amount).includes(digits))),
+  ).sort((x, y) => y.ts - x.ts);
+  const active = (kind !== "Semua" ? 1 : 0) + (cat !== "Semua" ? 1 : 0) + (period !== "semua" ? 1 : 0);
+  const filtering = active > 0 || ql !== "";
+  const masuk = res.filter((t) => t.kind === "Pemasukan").reduce((s, t) => s + t.amount, 0);
+  const keluar = res.filter((t) => t.kind === "Pengeluaran").reduce((s, t) => s + t.amount, 0);
+  const catOptions = [...new Set([...cats, ...list.map((t) => t.cat)])].filter(Boolean).sort((x, y) => x.localeCompare(y, "id"));
+  const chip = (on: boolean) => `shrink-0 rounded-full border px-3 py-1 text-xs ${on ? "bg-primary text-primary-foreground border-primary" : ""}`;
+  const reset = () => { setQ(""); setKind("Semua"); setCat("Semua"); setPeriod("semua"); setFrom(""); setTo(""); setLimit(30); };
+  return (
+    <section className="space-y-2">
+      <div className="flex items-center justify-between">
+        <h2 className="font-semibold">Riwayat Transaksi</h2>
+        <button onClick={() => setOpen((v) => !v)} className={`rounded-full border px-3 py-1 text-xs font-medium ${active ? "border-primary text-primary" : ""}`}>⚙️ Filter{active ? ` (${active})` : ""}</button>
+      </div>
+      <input type="search" value={q} onChange={(e) => { setQ(e.target.value); setLimit(30); }} placeholder="🔍 Cari catatan, kategori, nominal…" className="w-full rounded-xl border px-3 py-2 text-sm bg-transparent" aria-label="Cari transaksi" />
+      {open && (
+        <div className="rounded-2xl border p-3 space-y-2.5">
+          <div>
+            <p className="text-[11px] text-muted-foreground mb-1">Jenis</p>
+            <div className="flex gap-1.5">{(["Semua", "Pemasukan", "Pengeluaran"] as const).map((k) => <button key={k} onClick={() => { setKind(k); setLimit(30); }} className={chip(kind === k)}>{k}</button>)}</div>
+          </div>
+          <div>
+            <p className="text-[11px] text-muted-foreground mb-1">Periode</p>
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5">{HIST_PERIODS.map(([k, l]) => <button key={k} onClick={() => { setPeriod(k); setLimit(30); }} className={chip(period === k)}>{l}</button>)}</div>
+            {period === "rentang" && (
+              <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+                <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} className="w-full min-w-0 rounded-xl border px-2 py-1.5 text-xs bg-transparent" aria-label="Dari tanggal" />
+                <span className="text-xs text-muted-foreground">s.d.</span>
+                <input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} className="w-full min-w-0 rounded-xl border px-2 py-1.5 text-xs bg-transparent" aria-label="Sampai tanggal" />
+              </div>
+            )}
+          </div>
+          <label className="block">
+            <span className="text-[11px] text-muted-foreground">Kategori</span>
+            <select value={cat} onChange={(e) => { setCat(e.target.value); setLimit(30); }} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm bg-background">
+              <option value="Semua">Semua kategori</option>
+              {catOptions.map((c) => <option key={c} value={c}>{ICON[c]} {c}</option>)}
+            </select>
+          </label>
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>Anggota: <b className="text-foreground">{who === "Semua" ? "Seluruhnya" : who}</b> (atur di kotak saldo atas)</span>
+            {active > 0 && <button onClick={reset} className="font-semibold text-primary">Reset</button>}
+          </div>
+        </div>
+      )}
+      {filtering && (
+        <p className="text-[11px] text-muted-foreground">{res.length} transaksi · masuk <b className="text-income">+{rp(masuk)}</b> · keluar <b className="text-destructive">−{rp(keluar)}</b></p>
+      )}
+      <ul className="divide-y">
+        {res.length === 0 && (
+          <li className="py-6 text-center text-sm text-muted-foreground">
+            {list.length === 0 ? "Belum ada transaksi." : <>Tidak ada transaksi yang cocok. <button onClick={reset} className="text-primary font-semibold">Hapus filter</button></>}
+          </li>
+        )}
+        {res.slice(0, limit).map((t) => (
+          <li key={t.id} onClick={() => onEdit(t)} title="Klik untuk ubah" className="cursor-pointer hover:bg-muted/50 rounded-lg -mx-2 px-2 py-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3">
+            <span className="size-10 rounded-xl bg-muted grid place-items-center text-lg">{ICON[t.cat]}</span>
+            <div className="min-w-0">
+              <p className="text-sm font-medium truncate">{t.note || t.cat}</p>
+              <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-1.5">
+                {t.cat} · {t.date}
+                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold text-primary-foreground ${memberBg(t.by)}`}>{t.by}</span>
+                <TxTags t={t} cards={cards} goals={goals} />
+              </p>
+            </div>
+            <span className={`text-sm font-semibold ${t.goalId != null ? "text-primary" : t.kind === "Pemasukan" ? "text-income" : "text-destructive"}`}>
+              {t.kind === "Pemasukan" ? "+" : "−"}{rp(t.amount)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {res.length > limit && <button onClick={() => setLimit((l) => l + 30)} className="w-full rounded-xl border py-2 text-xs font-medium">Tampilkan lebih banyak ({res.length - limit} lagi)</button>}
+    </section>
   );
 }
 
@@ -1270,38 +1357,116 @@ function Goals({ goals, setGoals, txs, setTxs, onEdit }: { goals: Goal[]; setGoa
   );
 }
 
-function Budgets({ budgets, setBudgets, extraCats, onDeleteCat, onSetIcon, txs, cards, goals, onAdd, onEdit }: { budgets: Budget[]; setBudgets: React.Dispatch<React.SetStateAction<Budget[]>>; extraCats: CatRow[]; onDeleteCat: (c: string) => boolean; onSetIcon: (c: string, icon: string) => void; txs: Tx[]; cards: Card[]; goals: Goal[]; onAdd: (cat: string) => void; onEdit: (t: Tx) => void }) {
+function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDeleteCat, onSetIcon, txs, cards, goals, onAdd, onEdit }: { budgets: Budget[]; setBudgets: React.Dispatch<React.SetStateAction<Budget[]>>; extraCats: CatRow[]; incomeRows: CatRow[]; onSetIncome: (m: Member, amount: number | null) => void; onDeleteCat: (c: string) => boolean; onSetIcon: (c: string, icon: string) => void; txs: Tx[]; cards: Card[]; goals: Goal[]; onAdd: (cat: string) => void; onEdit: (t: Tx) => void }) {
   const [name, setName] = useState("");
   const [amt, setAmt] = useState("");
   const [edit, setEdit] = useState<Budget | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const [iconFor, setIconFor] = useState<string | null>(null); // nama kategori / "__new"
   const [newIcon, setNewIcon] = useState("🏷️");
+  const [newOwner, setNewOwner] = useState<Member>("Keluarga");
+  const [who, setWho] = useState<"Semua" | Member>("Semua");
+  const [editInc, setEditInc] = useState<{ m: Member; v: string } | null>(null);
   // Anggaran itu bulanan → yang dihitung hanya pengeluaran bulan berjalan (tunai, pakai kartu, setoran tabungan, pelunasan kartu)
   const nowD = new Date();
   const thisMonth = txs.filter((t) => { const d = new Date(t.ts); return t.kind === "Pengeluaran" && d.getMonth() === nowD.getMonth() && d.getFullYear() === nowD.getFullYear(); }).sort((a, b) => b.ts - a.ts);
   const itemsOf = (c: string) => thisMonth.filter((t) => t.cat === c);
   const spent = (c: string) => itemsOf(c).reduce((s, t) => s + t.amount, 0);
-  const rutin = budgets.filter((b) => b.name !== "Tabungan");
+  const ownerOf = (b: Budget): Member => b.owner ?? "Keluarga";
+  const shownB = budgets.filter((b) => who === "Semua" || ownerOf(b) === who);
+  const rutin = shownB.filter((b) => b.name !== "Tabungan");
   const totalRutin = rutin.reduce((s, b) => s + b.amount, 0);
-  const total = budgets.reduce((s, b) => s + b.amount, 0);
-  const used = budgets.reduce((s, b) => s + spent(b.name), 0);
+  const total = shownB.reduce((s, b) => s + b.amount, 0);
+  const used = shownB.reduce((s, b) => s + spent(b.name), 0);
+  const cycleOwner = (b: Budget) => { const next = MEMBERS[(MEMBERS.indexOf(ownerOf(b)) + 1) % MEMBERS.length]; setBudgets((p) => p.map((x) => (x.id === b.id ? { ...x, owner: next } : x))); };
+
+  // Estimasi pemasukan per anggota: isian manual, atau rata-rata pemasukan 3 bulan penuh terakhir
+  const mStart = new Date(nowD.getFullYear(), nowD.getMonth(), 1).getTime();
+  const win = txs.filter((t) => t.ts >= new Date(nowD.getFullYear(), nowD.getMonth() - 3, 1).getTime() && t.ts < mStart);
+  const winMonths = new Set(win.map((t) => { const d = new Date(t.ts); return d.getFullYear() * 12 + d.getMonth(); })).size;
+  const histIncome = (m: Member) => winMonths
+    ? { value: win.filter((t) => isRealIncome(t) && t.by === m).reduce((s, t) => s + t.amount, 0) / winMonths, label: `rata-rata ${winMonths} bln terakhir` }
+    : { value: txs.filter((t) => t.ts >= mStart && isRealIncome(t) && t.by === m).reduce((s, t) => s + t.amount, 0), label: "dari bulan ini" };
+  const est = MEMBERS.map((m) => {
+    const row = incomeRows.find((r) => r.incomeFor === m);
+    const h = histIncome(m);
+    const own = budgets.filter((b) => ownerOf(b) === m);
+    return { m, income: row?.amount ?? h.value, manual: row != null, label: row ? "diisi manual" : h.label, alloc: own.reduce((s, b) => s + b.amount, 0), used: own.reduce((s, b) => s + spent(b.name), 0), count: own.length };
+  });
+  const byM = (m: Member) => est.find((e) => e.m === m)!;
+  const fam = byM("Keluarga");
+  const famGap = Math.max(0, fam.alloc - fam.income); // pos Keluarga yang ditanggung bersama
+  const incSI = byM("Suami").income + byM("Istri").income;
+  const shareOf = (m: Member) => (m === "Keluarga" || !famGap ? 0 : incSI > 0 ? (famGap * (m === "Suami" ? byM("Suami").income : byM("Istri").income)) / incSI : famGap / 2);
+  const totInc = est.reduce((s, e) => s + e.income, 0);
+  const totAlloc = est.reduce((s, e) => s + e.alloc, 0);
+  const totNet = totInc - totAlloc;
   const noBudget = [...new Set(thisMonth.map((t) => t.cat))].filter((c) => !budgets.some((b) => b.name === c));
   return (
     <main className="px-5 space-y-4">
       <section className="rounded-3xl bg-hero text-primary-foreground p-5 shadow-lg">
-        <p className="text-sm opacity-80">Total Anggaran Bulanan</p>
+        <p className="text-sm opacity-80">Total Anggaran Bulanan{who === "Semua" ? "" : ` · ${who}`}</p>
         <p className="text-3xl font-bold mt-1">{rp(total)}</p>
         <p className="text-xs opacity-80 mt-1">Biaya rutin {rp(totalRutin)} + Nabung {rp(total - totalRutin)}</p>
         <div className="mt-3 h-2 rounded-full bg-primary-foreground/20 overflow-hidden"><div className="h-full bg-background" style={{ width: `${Math.min(100, (used / (total || 1)) * 100)}%` }} /></div>
         <p className="text-xs mt-1.5">Terpakai bulan ini {rp(used)} · Sisa {rp(total - used)}</p>
       </section>
+      {/* Alokasi per anggota: estimasi pemasukan vs anggaran */}
+      <section className="rounded-2xl border p-4 space-y-3">
+        <div className="flex items-baseline justify-between gap-2">
+          <h3 className="font-semibold text-sm">Estimasi Pemasukan vs Anggaran</h3>
+          <span className="text-[10px] text-muted-foreground">per bulan</span>
+        </div>
+        {est.map((e) => {
+          const share = shareOf(e.m);
+          // kekurangan pos Keluarga sudah dibagikan ke Suami & Istri, jadi tidak dihitung dua kali
+          const net = e.m === "Keluarga" ? e.income - e.alloc + famGap : e.income - e.alloc - share;
+          const pct = e.income > 0 ? Math.min(100, ((e.alloc + share) / e.income) * 100) : e.alloc > 0 ? 100 : 0;
+          return (
+            <div key={e.m} className="rounded-xl bg-muted/40 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold text-primary-foreground ${memberBg(e.m)}`}>{e.m}</span>
+                {editInc?.m === e.m ? null : <button onClick={() => setEditInc({ m: e.m, v: String(Math.round(e.income) || "") })} className="text-[11px] text-primary font-medium">Ubah estimasi pemasukan</button>}
+              </div>
+              {editInc?.m === e.m && (
+                <form onSubmit={(ev) => { ev.preventDefault(); const v = Number(editInc.v.replace(/\D/g, "")); onSetIncome(e.m, v >= 0 ? v : null); setEditInc(null); }} className="flex flex-wrap gap-2">
+                  <input autoFocus inputMode="numeric" value={Number(editInc.v.replace(/\D/g, "")) ? Number(editInc.v.replace(/\D/g, "")).toLocaleString("id-ID") : ""} onChange={(ev) => setEditInc({ ...editInc, v: ev.target.value })} placeholder="Pemasukan per bulan (Rp)" className="flex-1 min-w-0 rounded-xl border px-3 py-1.5 text-sm bg-transparent" aria-label={`Estimasi pemasukan ${e.m}`} />
+                  <button className="rounded-xl bg-primary text-primary-foreground px-3 text-xs font-semibold">Simpan</button>
+                  {e.manual && <button type="button" onClick={() => { onSetIncome(e.m, null); setEditInc(null); }} className="rounded-xl border px-2 text-[11px]">Pakai riwayat</button>}
+                  <button type="button" onClick={() => setEditInc(null)} className="rounded-xl border px-2 text-[11px]">Batal</button>
+                </form>
+              )}
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div><p className="text-[10px] text-muted-foreground">Pemasukan</p><p className="text-[13px] font-bold text-income">{rp(e.income)}</p><p className="text-[9px] text-muted-foreground">{e.label}</p></div>
+                <div><p className="text-[10px] text-muted-foreground">Anggaran</p><p className="text-[13px] font-bold">{rp(e.alloc)}</p><p className="text-[9px] text-muted-foreground">{e.count} pos · terpakai {short(e.used)}</p></div>
+                <div><p className="text-[10px] text-muted-foreground">Sisa rencana</p><p className={`text-[13px] font-bold ${net >= 0 ? "text-income" : "text-destructive"}`}>{rp(net)}</p>
+                  <p className="text-[9px] text-muted-foreground">{share > 0 ? `termasuk tanggungan keluarga ${short(share)}` : e.m === "Keluarga" && famGap > 0 ? `kurang ${short(famGap)}, dibagi ke Suami & Istri` : " "}</p></div>
+              </div>
+              <div className="h-1.5 rounded-full bg-muted overflow-hidden"><div className={`h-full ${pct >= 100 ? "bg-destructive" : pct >= 85 ? "bg-amber-500" : "bg-income"}`} style={{ width: `${pct}%` }} /></div>
+            </div>
+          );
+        })}
+        <div className={`rounded-xl border p-3 text-xs space-y-1 ${totNet >= 0 ? "border-income/40 bg-income/5" : "border-destructive/50 bg-destructive/5"}`}>
+          <p className="font-semibold">{totNet >= 0 ? "✅" : "⚠️"} Total: pemasukan {rp(totInc)} − anggaran {rp(totAlloc)} = <span className={totNet >= 0 ? "text-income" : "text-destructive"}>{rp(totNet)}</span></p>
+          <p className="text-muted-foreground">{totNet >= 0
+            ? `Anggaran tertutup estimasi pemasukan. Sisa ${rp(totNet)}/bulan bisa langsung disetor ke tabungan atau untuk mempercepat pelunasan utang.`
+            : `Anggaran melebihi estimasi pemasukan ${rp(-totNet)}/bulan. Kurangi pos yang paling besar atau tunda pos yang tidak mendesak.`}</p>
+          {famGap > 0 && <p className="text-muted-foreground">Pos Keluarga yang ditanggung bersama {rp(famGap)}: Suami {rp(shareOf("Suami"))} · Istri {rp(shareOf("Istri"))}{incSI > 0 ? " (sesuai porsi pemasukan)" : " (dibagi rata)"}.</p>}
+        </div>
+      </section>
+
+      <div className="flex flex-wrap gap-2">
+        {(["Semua", ...MEMBERS] as const).map((f) => (
+          <button key={f} onClick={() => setWho(f)} className={`rounded-full px-3 py-1 text-xs ${who === f ? "bg-muted font-semibold" : "text-muted-foreground"}`}>{f === "Semua" ? "Seluruhnya" : `Pos ${f}`}</button>
+        ))}
+      </div>
       <p className="text-[11px] text-muted-foreground">Terisi otomatis dari transaksi bulan ini. Belanja pakai kartu masuk ke kategorinya, pelunasan tagihan ke pos Kartu Kredit, setoran target ke pos Tabungan.</p>
       {noBudget.length > 0 && (
         <p className="rounded-xl border border-amber-400/60 bg-amber-50 dark:bg-amber-950/20 p-2.5 text-[11px]">⚠️ Ada pengeluaran tanpa pos anggaran: <b>{noBudget.join(", ")}</b> ({rp(noBudget.reduce((s, c) => s + spent(c), 0))}). Tambahkan posnya di bawah agar terpantau.</p>
       )}
       <ul className="space-y-2">
-        {budgets.map((b) => {
+        {shownB.length === 0 && <li className="py-4 text-center text-sm text-muted-foreground">Belum ada pos untuk {who}.</li>}
+        {shownB.map((b) => {
           const sp = spent(b.name); const pct = Math.min(100, (sp / b.amount) * 100); const over = sp > b.amount;
           const items = itemsOf(b.name);
           const viaCard = items.filter((t) => t.viaCard != null).reduce((s, t) => s + t.amount, 0);
@@ -1314,7 +1479,13 @@ function Budgets({ budgets, setBudgets, extraCats, onDeleteCat, onSetIcon, txs, 
             <li key={b.id} className="rounded-2xl border p-3">
               <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3">
                 <button onClick={() => setIconFor(iconFor === b.name ? null : b.name)} aria-label={`Ganti simbol ${b.name}`} title="Ganti simbol" className="size-9 rounded-xl bg-muted grid place-items-center text-lg hover:ring-2 hover:ring-primary/40">{ICON[b.name]}</button>
-                <div className="min-w-0"><p className="text-sm font-medium truncate">{b.name}</p>{b.note && <p className="text-[11px] text-muted-foreground truncate">{b.note}</p>}</div>
+                <div className="min-w-0">
+                  <p className="text-sm font-medium truncate">{b.name}</p>
+                  <p className="text-[11px] text-muted-foreground flex items-center gap-1.5 min-w-0">
+                    <button onClick={() => cycleOwner(b)} title="Ketuk untuk ganti penanggung" aria-label={`Penanggung ${b.name}: ${ownerOf(b)}. Ketuk untuk ganti`} className={`shrink-0 rounded-full px-1.5 py-px text-[10px] font-semibold text-primary-foreground ${memberBg(ownerOf(b))}`}>{ownerOf(b)} ⇄</button>
+                    {b.note && <span className="truncate">{b.note}</span>}
+                  </p>
+                </div>
                 <div className="text-right"><p className="text-sm font-semibold">{rp(b.amount)}</p>
                   <button onClick={() => setEdit(b)} className="text-[11px] text-muted-foreground hover:text-foreground mr-2">Ubah</button>
                   <button onClick={() => onDeleteCat(b.name)} className="text-[11px] text-muted-foreground hover:text-destructive">Hapus</button></div>
@@ -1361,7 +1532,7 @@ function Budgets({ budgets, setBudgets, extraCats, onDeleteCat, onSetIcon, txs, 
           </ul>
         </section>
       )}
-      <form onSubmit={(e) => { e.preventDefault(); const a = Number(amt.replace(/\D/g, "")); if (name.trim() && a > 0) { setBudgets((p) => [...p, { id: Date.now(), name: name.trim(), amount: a, icon: newIcon === "🏷️" ? undefined : newIcon }]); setName(""); setAmt(""); setNewIcon("🏷️"); setIconFor(null); } }} className="rounded-2xl border border-dashed p-4 space-y-2">
+      <form onSubmit={(e) => { e.preventDefault(); const a = Number(amt.replace(/\D/g, "")); if (name.trim() && a > 0) { setBudgets((p) => [...p, { id: Date.now(), name: name.trim(), amount: a, icon: newIcon === "🏷️" ? undefined : newIcon, owner: newOwner }]); setName(""); setAmt(""); setNewIcon("🏷️"); setIconFor(null); } }} className="rounded-2xl border border-dashed p-4 space-y-2">
         <p className="font-semibold text-sm">Tambah Pos Anggaran / Kategori</p>
         <div className="flex gap-2">
           <button type="button" onClick={() => setIconFor(iconFor === "__new" ? null : "__new")} aria-label="Pilih simbol pos anggaran baru" className="shrink-0 w-11 rounded-xl border text-lg">{newIcon}</button>
@@ -1369,6 +1540,10 @@ function Budgets({ budgets, setBudgets, extraCats, onDeleteCat, onSetIcon, txs, 
         </div>
         {iconFor === "__new" && <IconPicker title="Simbol untuk pos anggaran baru" value={newIcon} onClose={() => setIconFor(null)} onPick={(ic) => { setNewIcon(ic); setIconFor(null); }} />}
         <input inputMode="numeric" value={amt} onChange={(e) => setAmt(e.target.value)} placeholder="Anggaran per bulan (Rp)" className="w-full rounded-xl border px-3 py-2 text-sm bg-transparent" />
+        <div>
+          <p className="text-[11px] text-muted-foreground mb-1">Ditanggung oleh</p>
+          <div className="grid grid-cols-3 gap-2">{MEMBERS.map((m) => <button type="button" key={m} onClick={() => setNewOwner(m)} className={`rounded-xl border py-1.5 text-xs font-medium ${newOwner === m ? "bg-primary text-primary-foreground border-primary" : ""}`}>{m}</button>)}</div>
+        </div>
         <button className="w-full rounded-xl bg-primary text-primary-foreground py-2 text-sm font-semibold">Tambah</button>
       </form>
     </main>
