@@ -23,7 +23,7 @@ export const Route = createFileRoute("/")({
 });
 
 type Member = "Suami" | "Istri" | "Keluarga";
-const MEMBERS = ["Suami", "Istri", "Keluarga"] as const;
+const MEMBERS = ["Keluarga", "Suami", "Istri"] as const;
 /** Warna lencana tiap pencatat */
 const MEMBER_BG: Record<Member, string> = { Suami: "bg-suami", Istri: "bg-istri", Keluarga: "bg-keluarga" };
 const memberBg = (m: string) => MEMBER_BG[m as Member] ?? "bg-muted-foreground";
@@ -844,9 +844,9 @@ function Index() {
           <div className="flex items-center gap-2">
           {(SB_ON || GD_ON) && <button onClick={signOut} className="text-[11px] text-muted-foreground hover:text-foreground">Keluar</button>}
           <div className="flex -space-x-2">
+            <span className="size-9 rounded-full bg-keluarga text-primary-foreground grid place-items-center text-sm font-semibold ring-2 ring-background">K</span>
             <span className="size-9 rounded-full bg-suami text-primary-foreground grid place-items-center text-sm font-semibold ring-2 ring-background">S</span>
             <span className="size-9 rounded-full bg-istri text-primary-foreground grid place-items-center text-sm font-semibold ring-2 ring-background">I</span>
-            <span className="size-9 rounded-full bg-keluarga text-primary-foreground grid place-items-center text-sm font-semibold ring-2 ring-background">K</span>
           </div>
           </div>
         </header>
@@ -1396,11 +1396,14 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
       alloc: own.reduce((s, b) => s + b.amount, 0),                    // anggaran pos milik anggota ini
       used: own.reduce((s, b) => s + spent(b.name), 0),                // transaksi bulan ini di pos tersebut
       actualInc: txs.filter((t) => t.ts >= mStart && isRealIncome(t) && t.by === m).reduce((s, t) => s + t.amount, 0), // pemasukan bulan ini
+      // pengeluaran bulan ini di kategori yang tidak punya pos anggaran → milik anggota yang mencatat
+      unbudgeted: thisMonth.filter((t) => t.by === m && !budgets.some((b) => b.name === t.cat)).reduce((s, t) => s + t.amount, 0),
     };
   });
   const tot = {
     income: est.reduce((s, e) => s + e.income, 0), alloc: est.reduce((s, e) => s + e.alloc, 0),
     used: est.reduce((s, e) => s + e.used, 0), actualInc: est.reduce((s, e) => s + e.actualInc, 0),
+    unbudgeted: est.reduce((s, e) => s + e.unbudgeted, 0),
   };
   const totNet = tot.income - tot.alloc;
   const daysInMonth = new Date(nowD.getFullYear(), nowD.getMonth() + 1, 0).getDate();
@@ -1438,7 +1441,7 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
                 </form>
               )}
               <p className="text-[10px] text-muted-foreground">Estimasi pemasukan {e.label} · {e.count} pos anggaran</p>
-              <PlanTable income={e.income} alloc={e.alloc} actualInc={e.actualInc} used={e.used} />
+              <PlanTable income={e.income} alloc={e.alloc} actualInc={e.actualInc} used={e.used} unbudgeted={e.unbudgeted} />
               <div>
                 <div className="h-1.5 rounded-full bg-muted overflow-hidden"><div className={`h-full ${e.used > e.alloc ? "bg-destructive" : usedPct >= 85 ? "bg-amber-500" : "bg-income"}`} style={{ width: `${usedPct}%` }} /></div>
                 <p className={`mt-1 text-[10px] ${e.used > e.alloc ? "text-destructive" : "text-muted-foreground"}`}>
@@ -1452,13 +1455,14 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
         })}
         <div className={`rounded-xl border p-3 space-y-2 ${totNet >= 0 ? "border-income/40 bg-income/5" : "border-destructive/50 bg-destructive/5"}`}>
           <p className="text-xs font-semibold">Total seluruh anggota</p>
-          <PlanTable income={tot.income} alloc={tot.alloc} actualInc={tot.actualInc} used={tot.used} />
+          <PlanTable income={tot.income} alloc={tot.alloc} actualInc={tot.actualInc} used={tot.used} unbudgeted={tot.unbudgeted} />
           <p className="text-[11px] text-muted-foreground">{totNet >= 0
             ? `✅ Rencana: anggaran tertutup estimasi pemasukan, sisa ${rp(totNet)}/bulan bisa disetor ke tabungan atau untuk mempercepat pelunasan utang.`
             : `⚠️ Rencana: anggaran melebihi estimasi pemasukan ${rp(-totNet)}/bulan. Kurangi pos yang paling besar atau tunda pos yang tidak mendesak.`}</p>
           <p className={`text-[11px] ${tot.used > tot.alloc ? "text-destructive" : "text-muted-foreground"}`}>{tot.used > tot.alloc
             ? `⚠️ Realisasi: pengeluaran bulan ini sudah melebihi anggaran ${rp(tot.used - tot.alloc)}.`
-            : `Realisasi: sisa anggaran bulan ini ${rp(tot.alloc - tot.used)} untuk ${daysInMonth - nowD.getDate()} hari lagi.`}</p>
+            : `Realisasi: sisa anggaran bulan ini ${rp(tot.alloc - tot.used)} untuk ${daysInMonth - nowD.getDate()} hari lagi.`}
+            {tot.unbudgeted > 0 && ` Ada pengeluaran tanpa anggaran ${rp(tot.unbudgeted)} — buat pos anggarannya agar ikut terpantau.`}</p>
         </div>
       </section>
 
@@ -1558,11 +1562,14 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
 }
 
 /** Tabel rencana vs realisasi; kolom +/− hijau = menguntungkan, merah = kurang/lebih dari rencana */
-function PlanTable({ income, alloc, actualInc, used }: { income: number; alloc: number; actualInc: number; used: number }) {
-  const rows = [
-    { l: "Masuk", plan: income, real: actualInc, diff: actualInc - income },
-    { l: "Keluar", plan: alloc, real: used, diff: alloc - used },
-    { l: "Sisa", plan: income - alloc, real: actualInc - used, diff: actualInc - used - (income - alloc), strong: true },
+function PlanTable({ income, alloc, actualInc, used, unbudgeted }: { income: number; alloc: number; actualInc: number; used: number; unbudgeted: number }) {
+  const real = actualInc - used - unbudgeted;
+  const rows: { l: React.ReactNode; key: string; plan: number | null; real: number; diff: number; strong?: boolean }[] = [
+    { key: "in", l: "Masuk", plan: income, real: actualInc, diff: actualInc - income },
+    { key: "out", l: "Keluar", plan: alloc, real: used, diff: alloc - used },
+    // tidak ada rencananya, jadi seluruh realisasinya mengurangi sisa
+    { key: "free", l: <>Keluar <span className="block text-[9px] text-muted-foreground leading-tight">tanpa anggaran</span></>, plan: null, real: unbudgeted, diff: -unbudgeted },
+    { key: "net", l: "Sisa", plan: income - alloc, real, diff: real - (income - alloc), strong: true },
   ];
   const num = (n: number) => (n < 0 ? "−" : "") + Math.abs(Math.round(n)).toLocaleString("id-ID");
   return (
@@ -1578,9 +1585,9 @@ function PlanTable({ income, alloc, actualInc, used }: { income: number; alloc: 
         </thead>
         <tbody>
           {rows.map((r) => (
-            <tr key={r.l} className={`border-t ${r.strong ? "font-semibold" : ""}`}>
+            <tr key={r.key} className={`border-t ${r.strong ? "font-semibold" : ""}`}>
               <td className="py-1.5 pr-1 text-left">{r.l}</td>
-              <td className={`py-1.5 pl-1.5 text-right whitespace-nowrap ${r.strong && r.plan < 0 ? "text-destructive" : ""}`}>{num(r.plan)}</td>
+              <td className={`py-1.5 pl-1.5 text-right whitespace-nowrap ${r.strong && (r.plan ?? 0) < 0 ? "text-destructive" : r.plan == null ? "text-muted-foreground" : ""}`}>{r.plan == null ? "—" : num(r.plan)}</td>
               <td className={`py-1.5 pl-1.5 text-right whitespace-nowrap ${r.strong && r.real < 0 ? "text-destructive" : ""}`}>{num(r.real)}</td>
               <td className={`py-1.5 pl-1.5 text-right whitespace-nowrap ${r.diff > 0 ? "text-income" : r.diff < 0 ? "text-destructive" : "text-muted-foreground"}`}>{r.diff > 0 ? "+" : ""}{num(r.diff)}</td>
             </tr>
