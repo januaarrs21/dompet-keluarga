@@ -1394,12 +1394,16 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
   // Periode anggaran: tiap anggota punya tanggal gajian; pos bisa punya tanggal khusus
   const outs = txs.filter((t) => t.kind === "Pengeluaran").sort((a, b) => b.ts - a.ts);
   const startDayOf = (m: string) => incomeRows.find((r) => r.incomeFor === m)?.startDay ?? 1;
-  const periodOfMember = (m: string) => periodAt(startDayOf(m));
+  const [back, setBack] = useState(0); // 0 = periode berjalan, 1 = periode lalu, dst.
+  /** Periode ke-k ke belakang dari periode berjalan untuk tanggal mulai `day` */
+  const periodFor = (day: number, k: number) => { let pr = periodAt(day); for (let i = 0; i < k; i++) pr = periodAt(day, pr.start - 1); return pr; };
+  const periodOfMember = (m: string, k = back) => periodFor(startDayOf(m), k);
   const dayOfBudget = (b: Budget) => b.startDay || startDayOf(b.owner ?? "Keluarga");
-  const periodOfBudget = (b: Budget) => periodAt(dayOfBudget(b));
+  const periodOfBudget = (b: Budget, k = back) => periodFor(dayOfBudget(b), k);
   const inP = (t: Tx, p: { start: number; end: number }) => t.ts >= p.start && t.ts <= p.end;
-  const itemsOfB = (b: Budget) => { const p = periodOfBudget(b); return outs.filter((t) => t.cat === b.name && inP(t, p)); };
-  const spentB = (b: Budget) => itemsOfB(b).reduce((s, t) => s + t.amount, 0);
+  const itemsOfB = (b: Budget, k = back) => { const pr = periodOfBudget(b, k); return outs.filter((t) => t.cat === b.name && inP(t, pr)); };
+  const spentB = (b: Budget, k = back) => itemsOfB(b, k).reduce((s, t) => s + t.amount, 0);
+  const hasBudget = (c: string) => budgets.some((b) => b.name === c);
   const [editDay, setEditDay] = useState<{ m: Member; v: string } | null>(null);
   const ownerOf = (b: Budget): Member => b.owner ?? "Keluarga";
   const shownB = budgets.filter((b) => who === "Semua" || ownerOf(b) === who);
@@ -1428,8 +1432,46 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
       actualInc: txs.filter((t) => inP(t, per) && isRealIncome(t) && t.by === m).reduce((s, t) => s + t.amount, 0), // pemasukan dalam periode anggota
       // pengeluaran bulan ini di kategori yang tidak punya pos anggaran → milik anggota yang mencatat
       unbudgeted: outs.filter((t) => t.by === m && inP(t, per) && !budgets.some((b) => b.name === t.cat)).reduce((s, t) => s + t.amount, 0),
+      // untuk review: realisasi tiap pos & periode sebelumnya sebagai pembanding
+      ownRows: own.map((b) => ({ b, sp: spentB(b), prev: spentB(b, back + 1) })),
+      unbCats: (() => { const mp = new Map<string, number>(); outs.filter((t) => t.by === m && inP(t, per) && !hasBudget(t.cat)).forEach((t) => mp.set(t.cat, (mp.get(t.cat) ?? 0) + t.amount)); return [...mp.entries()].sort((a, b) => b[1] - a[1]); })(),
+      prevOut: own.reduce((s, b) => s + spentB(b, back + 1), 0) + outs.filter((t) => t.by === m && inP(t, periodOfMember(m, back + 1)) && !hasBudget(t.cat)).reduce((s, t) => s + t.amount, 0),
+      prevInc: txs.filter((t) => inP(t, periodOfMember(m, back + 1)) && isRealIncome(t) && t.by === m).reduce((s, t) => s + t.amount, 0),
     };
   });
+  type Est = (typeof est)[number];
+  type Lesson = { icon: string; tone: "good" | "bad" | "info"; text: string };
+  /** Pelajaran dari periode yang sudah lewat, untuk perbaikan periode berikutnya */
+  const lessonsOf = (e: Est): Lesson[] => {
+    const L: Lesson[] = [];
+    const out = e.used + e.unbudgeted;
+    const net = e.actualInc - out;
+    if (e.actualInc === 0 && out === 0) return [{ icon: "💡", tone: "info", text: "Belum ada transaksi tercatat di periode ini." }];
+    if (e.m === "Keluarga" && e.actualInc === 0 && e.income === 0) L.push({ icon: "👪", tone: "info", text: `Pos bersama Keluarga menghabiskan ${rp(out)} di periode ini — ditutup dari pemasukan Suami & Istri.` });
+    else L.push(net >= 0
+      ? { icon: "✅", tone: "good", text: `Surplus ${rp(net)} (masuk ${rp(e.actualInc)}, keluar ${rp(out)}). Pastikan sisanya sudah disetor ke tabungan/utang, jangan mengendap di rekening harian.` }
+      : { icon: "🚨", tone: "bad", text: `Defisit ${rp(-net)} (masuk ${rp(e.actualInc)}, keluar ${rp(out)}). Periode depan tetapkan batas belanja mingguan dan tunda pengeluaran non-pokok.` });
+    if (e.income > 0 && Math.abs(e.actualInc - e.income) > e.income * 0.05) {
+      const d = e.actualInc - e.income;
+      L.push(d < 0
+        ? { icon: "⚠️", tone: "bad", text: `Pemasukan ${rp(-d)} di bawah estimasi. Cek apakah ada pemasukan yang belum dicatat, atau turunkan estimasinya agar rencana realistis.` }
+        : { icon: "✅", tone: "good", text: `Pemasukan ${rp(d)} di atas estimasi — alokasikan kelebihannya langsung ke tabungan.` });
+    }
+    const over = e.ownRows.filter((r) => r.sp > r.b.amount).sort((a, b) => b.sp - b.b.amount - (a.sp - a.b.amount));
+    if (over.length) L.push({ icon: "⚠️", tone: "bad", text: `Melebihi anggaran: ${over.slice(0, 3).map((r) => `${r.b.name} +${rp(r.sp - r.b.amount)}`).join(", ")}. Periode depan naikkan anggarannya agar realistis, atau tekan pengeluarannya.` });
+    const saved = e.ownRows.filter((r) => r.b.name !== "Tabungan" && r.b.amount > 0 && r.sp > 0 && r.sp < r.b.amount * 0.7);
+    if (saved.length) L.push({ icon: "✅", tone: "good", text: `Hemat: ${saved.slice(0, 3).map((r) => `${r.b.name} sisa ${rp(r.b.amount - r.sp)}`).join(", ")}. Pertimbangkan kecilkan anggarannya dan alihkan selisihnya ke tabungan.` });
+    const unused = e.ownRows.filter((r) => r.sp === 0 && r.b.amount > 0);
+    if (unused.length) L.push({ icon: "💡", tone: "info", text: `Tanpa transaksi: ${unused.slice(0, 4).map((r) => r.b.name).join(", ")}${unused.length > 4 ? ", …" : ""}. Kalau sebenarnya dibayar, catat agar review akurat.` });
+    if (e.unbudgeted > 0) L.push({ icon: "🧾", tone: "bad", text: `Keluar tanpa anggaran ${rp(e.unbudgeted)}: ${e.unbCats.slice(0, 3).map(([c, v]) => `${c} ${short(v)}`).join(", ")}. Buatkan pos anggarannya untuk periode depan.` });
+    if (e.prevOut > 0) {
+      const ch = out / e.prevOut - 1;
+      if (Math.abs(ch) >= 0.1) L.push(ch > 0
+        ? { icon: "📈", tone: "bad", text: `Pengeluaran naik ${pctTxt(ch)} dibanding periode sebelumnya (${rp(e.prevOut)}).` }
+        : { icon: "📉", tone: "good", text: `Pengeluaran turun ${pctTxt(-ch)} dibanding periode sebelumnya (${rp(e.prevOut)}).` });
+    }
+    return L;
+  };
   const tot = {
     income: est.reduce((s, e) => s + e.income, 0), alloc: est.reduce((s, e) => s + e.alloc, 0),
     used: est.reduce((s, e) => s + e.used, 0), actualInc: est.reduce((s, e) => s + e.actualInc, 0),
@@ -1446,17 +1488,33 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
   };
   return (
     <main className="px-5 space-y-4">
+      {/* Pilih periode: berjalan atau periode yang sudah lewat (sesuai tanggal gajian tiap anggota) */}
+      <section className="rounded-2xl border p-2.5 space-y-1.5">
+        <div className="flex items-center gap-2">
+          <button aria-label="Periode sebelumnya" disabled={back >= 24} onClick={() => setBack((b) => Math.min(24, b + 1))} className="size-9 shrink-0 rounded-full border text-sm disabled:opacity-30">◀</button>
+          <div className="flex-1 min-w-0 text-center">
+            <p className="text-sm font-semibold">{back === 0 ? "Periode berjalan" : back === 1 ? "Periode lalu" : `${back} periode lalu`}</p>
+            <p className="text-[10px] text-muted-foreground">{MEMBERS.map((m) => `${m} ${periodOfMember(m).label}`).join(" · ")}</p>
+          </div>
+          <button aria-label="Periode berikutnya" disabled={back === 0} onClick={() => setBack((b) => Math.max(0, b - 1))} className="size-9 shrink-0 rounded-full border text-sm disabled:opacity-30">▶</button>
+        </div>
+        {back > 0 && (
+          <p className="text-[10px] text-center text-muted-foreground">
+            📝 Mode review periode yang sudah lewat. Rencana memakai anggaran & estimasi pemasukan saat ini. <button onClick={() => setBack(0)} className="font-semibold text-primary">Kembali ke periode berjalan</button>
+          </p>
+        )}
+      </section>
       <section className="rounded-3xl bg-hero text-primary-foreground p-5 shadow-lg">
         <p className="text-sm opacity-80">Total Anggaran Bulanan{who === "Semua" ? "" : ` · ${who}`}</p>
         <p className="text-3xl font-bold mt-1">{rp(total)}</p>
         <p className="text-xs opacity-80 mt-1">Biaya rutin {rp(totalRutin)} + Nabung {rp(total - totalRutin)}</p>
         <div className="mt-3 h-2 rounded-full bg-primary-foreground/20 overflow-hidden"><div className="h-full bg-background" style={{ width: `${Math.min(100, (used / (total || 1)) * 100)}%` }} /></div>
-        <p className="text-xs mt-1.5">Terpakai periode berjalan {rp(used)} · Sisa {rp(total - used)}</p>
+        <p className="text-xs mt-1.5">Terpakai {back === 0 ? "periode berjalan" : "periode tsb"} {rp(used)} · Sisa {rp(total - used)}</p>
       </section>
       {/* Rencana vs realisasi per anggota: sesuai anggaran masing-masing, tanpa pembagian proporsional */}
       <section className="rounded-2xl border p-4 space-y-3">
         <div>
-          <h3 className="font-semibold text-sm">Rencana vs Realisasi per Anggota</h3>
+          <h3 className="font-semibold text-sm">{back === 0 ? "Rencana vs Realisasi per Anggota" : "Review Rencana vs Realisasi per Anggota"}</h3>
           <p className="text-[10px] text-muted-foreground">Rencana = estimasi pemasukan & anggaran per bulan · Realisasi = transaksi dalam periode anggaran berjalan. Periode tiap anggota dimulai dari <b className="text-foreground">tanggal gajiannya</b> (bisa diatur di tiap kartu).</p>
           <p className="text-[10px] text-muted-foreground">Kolom <b className="text-foreground">+/−</b>: <span className="text-income font-semibold">hijau</span> = lebih baik dari rencana (pemasukan lebih / anggaran masih sisa), <span className="text-destructive font-semibold">merah</span> = kurang dari rencana (pemasukan kurang / pengeluaran melebihi anggaran).</p>
         </div>
@@ -1469,7 +1527,7 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
                 {editInc?.m === e.m ? null : <button onClick={() => setEditInc({ m: e.m, v: String(Math.round(e.income) || "") })} className="text-[11px] text-primary font-medium">Ubah estimasi pemasukan</button>}
               </div>
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[10px]">
-                <span className="text-muted-foreground">📅 Periode <b className="text-foreground">{e.per.label}</b> · hari ke-{e.per.dayNo} dari {e.per.days}</span>
+                <span className="text-muted-foreground">📅 Periode <b className="text-foreground">{e.per.label}</b> · {back === 0 ? `hari ke-${e.per.dayNo} dari ${e.per.days}` : "sudah selesai"}</span>
                 {editDay?.m !== e.m && <button onClick={() => setEditDay({ m: e.m, v: String(e.day) })} className="font-medium text-primary">Gajian tgl {e.day} · ubah</button>}
               </div>
               {editDay?.m === e.m && (
@@ -1491,6 +1549,40 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
               )}
               <p className="text-[10px] text-muted-foreground">Estimasi pemasukan {e.label} · {e.count} pos anggaran</p>
               <PlanTable income={e.income} alloc={e.alloc} actualInc={e.actualInc} used={e.used} unbudgeted={e.unbudgeted} />
+              {back > 0 && (
+                <div className="rounded-lg border bg-background p-2.5 space-y-2">
+                  <p className="text-xs font-semibold">📝 Review & pelajaran untuk periode berikutnya</p>
+                  <ul className="space-y-1.5">
+                    {lessonsOf(e).map((l, i) => (
+                      <li key={i} className={`flex gap-1.5 text-[11px] leading-snug ${l.tone === "bad" ? "text-destructive" : l.tone === "good" ? "text-income" : "text-muted-foreground"}`}>
+                        <span className="shrink-0">{l.icon}</span><span className="text-foreground/90">{l.text}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {e.ownRows.length > 0 && (
+                    <details>
+                      <summary className="text-[11px] font-medium text-primary cursor-pointer">Rincian per pos ({e.ownRows.length})</summary>
+                      <table className="mt-1 w-full text-[10px] tabular-nums">
+                        <thead><tr className="text-muted-foreground"><th className="text-left font-normal">Pos</th><th className="text-right font-normal pl-1">Anggaran</th><th className="text-right font-normal pl-1">Realisasi</th><th className="text-right font-normal pl-1">+/−</th></tr></thead>
+                        <tbody>
+                          {[...e.ownRows].sort((a, b) => b.sp - b.b.amount - (a.sp - a.b.amount)).map((r) => {
+                            const d = r.b.amount - r.sp;
+                            const n = (v: number) => (v < 0 ? "−" : "") + Math.abs(Math.round(v)).toLocaleString("id-ID");
+                            return (
+                              <tr key={r.b.id} className="border-t">
+                                <td className="py-1 pr-1 max-w-[88px] truncate">{ICON[r.b.name]} {r.b.name}</td>
+                                <td className="py-1 pl-1 text-right whitespace-nowrap">{n(r.b.amount)}</td>
+                                <td className="py-1 pl-1 text-right whitespace-nowrap">{n(r.sp)}</td>
+                                <td className={`py-1 pl-1 text-right whitespace-nowrap ${d > 0 ? "text-income" : d < 0 ? "text-destructive" : "text-muted-foreground"}`}>{d > 0 ? "+" : ""}{n(d)}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </details>
+                  )}
+                </div>
+              )}
               {e.unbudgeted > 0 && (
                 <div>
                   <button onClick={() => setUnbOpen(unbOpen === e.m ? null : e.m)} className="text-[11px] font-medium text-primary">
@@ -1512,13 +1604,26 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
         })}
         <div className={`rounded-xl border p-3 space-y-2 ${totNet >= 0 ? "border-income/40 bg-income/5" : "border-destructive/50 bg-destructive/5"}`}>
           <p className="text-xs font-semibold">Total seluruh anggota</p>
+          {back > 0 && (() => {
+            const out = tot.used + tot.unbudgeted;
+            const net = tot.actualInc - out;
+            const prevOut = est.reduce((s, e) => s + e.prevOut, 0);
+            const allOver = est.flatMap((e) => e.ownRows.filter((r) => r.sp > r.b.amount)).sort((a, b) => b.sp - b.b.amount - (a.sp - a.b.amount));
+            return (
+              <ul className="space-y-1 text-[11px] leading-snug">
+                <li className={net >= 0 ? "text-income" : "text-destructive"}>{net >= 0 ? "✅" : "🚨"} <span className="text-foreground/90">Hasil periode: masuk {rp(tot.actualInc)}, keluar {rp(out)} → {net >= 0 ? `surplus ${rp(net)}` : `defisit ${rp(-net)}`}.</span></li>
+                {prevOut > 0 && <li className="text-muted-foreground">📊 Dibanding periode sebelumnya, pengeluaran {Math.abs(out / prevOut - 1) < 0.01 ? "relatif sama" : `${out >= prevOut ? "naik" : "turun"} ${pctTxt(Math.abs(out / prevOut - 1))}`} ({rp(prevOut)} → {rp(out)}).</li>}
+                {allOver.length > 0 && <li className="text-destructive">🎯 <span className="text-foreground/90">Fokus periode depan: {allOver.slice(0, 3).map((r) => `${r.b.name} (+${rp(r.sp - r.b.amount)})`).join(", ")}.</span></li>}
+              </ul>
+            );
+          })()}
           <PlanTable income={tot.income} alloc={tot.alloc} actualInc={tot.actualInc} used={tot.used} unbudgeted={tot.unbudgeted} />
           <p className="text-[11px] text-muted-foreground">{totNet >= 0
             ? `✅ Rencana: anggaran tertutup estimasi pemasukan, sisa ${rp(totNet)}/bulan bisa disetor ke tabungan atau untuk mempercepat pelunasan utang.`
             : `⚠️ Rencana: anggaran melebihi estimasi pemasukan ${rp(-totNet)}/bulan. Kurangi pos yang paling besar atau tunda pos yang tidak mendesak.`}</p>
           <p className={`text-[11px] ${tot.used > tot.alloc ? "text-destructive" : "text-muted-foreground"}`}>{tot.used > tot.alloc
             ? `⚠️ Realisasi: pengeluaran bulan ini sudah melebihi anggaran ${rp(tot.used - tot.alloc)}.`
-            : `Realisasi: sisa anggaran periode berjalan ${rp(tot.alloc - tot.used)}.`}
+            : back === 0 ? `Realisasi: sisa anggaran periode berjalan ${rp(tot.alloc - tot.used)}.` : `Realisasi: anggaran tersisa ${rp(tot.alloc - tot.used)} di periode tersebut.`}
             {tot.unbudgeted > 0 && ` Ada pengeluaran tanpa anggaran ${rp(tot.unbudgeted)} — buat pos anggarannya agar ikut terpantau.`}</p>
         </div>
       </section>
@@ -1535,7 +1640,7 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
             <h3 className="font-semibold text-sm">🧾 Pengeluaran Tanpa Anggaran</h3>
             <span className="text-sm font-bold text-destructive whitespace-nowrap">{rp(unbudgetedTx.reduce((s, t) => s + t.amount, 0))}</span>
           </div>
-          <p className="text-[11px] text-muted-foreground">Bulan ini · {unbudgetedTx.length} transaksi di kategori yang belum punya pos anggaran. Ketuk kategori untuk melihat transaksinya.</p>
+          <p className="text-[11px] text-muted-foreground">{back === 0 ? "Periode berjalan" : "Periode yang dipilih"} · {unbudgetedTx.length} transaksi di kategori yang belum punya pos anggaran. Ketuk kategori untuk melihat transaksinya.</p>
           <UnbudgetedList items={unbudgetedTx} cards={cards} goals={goals} onEdit={onEdit} onMakeBudget={makeBudget} />
         </section>
       )}
