@@ -203,8 +203,9 @@ const monthsText = (n: number) => (n < 12 ? `${n} month${n === 1 ? "" : "s"}` : 
 /** Pemasukan sungguhan (bukan penarikan tabungan) */
 const isRealIncome = (t: Tx) => t.kind === "Pemasukan" && t.goalId == null;
 /** Gaji = pemasukan yang direncanakan; pemasukan lain (bonus, sampingan, hadiah, refund) = di luar rencana */
-const isSalary = (t: Tx) => isRealIncome(t) && t.cat === "Gaji";
-const isExtraIncome = (t: Tx) => isRealIncome(t) && t.cat !== "Gaji";
+const SALARY_RE = /gaji|salary|payroll/i; // mis. "Gaji", "Gaji Mama", "Salary"
+const isSalary = (t: Tx) => isRealIncome(t) && SALARY_RE.test(t.cat);
+const isExtraIncome = (t: Tx) => isRealIncome(t) && !SALARY_RE.test(t.cat);
 /** Pengeluaran kas untuk konsumsi: tanpa setoran tabungan & tanpa belanja kartu (yang baru jadi kas keluar saat tagihan dibayar) */
 const isSpend = (t: Tx) => t.kind === "Pengeluaran" && t.viaCard == null && t.goalId == null;
 /** Pengaruh ke saldo kas: belanja pakai kartu tidak mengurangi kas */
@@ -807,6 +808,8 @@ function Index() {
   const [cards, setCards] = useSyncedList("cards", initialCards);
   const [alarm, setAlarm] = useState<string | null>(null);
   const cats = [...budgets.map((b) => b.name), ...extraCats.filter((c) => !budgets.some((b) => b.name === c))];
+  // kategori yang pernah dipakai untuk pemasukan (selain gaji & tarik tabungan)
+  const incomeCats = useMemo(() => [...new Set(txs.filter((t) => t.kind === "Pemasukan" && t.goalId == null).map((t) => t.cat))], [txs]);
   // simbol pilihan pengguna berlaku di seluruh aplikasi
   customIcons = useMemo(() => {
     const m: Record<string, string> = {};
@@ -1021,8 +1024,8 @@ function Index() {
           </div>
         </nav>
 
-        {form && <TxForm preset={form} cats={cats} cards={cards} goals={goalsView} onAddCat={addCat} onDeleteCat={deleteCat} onSetIcon={setCatIcon} onClose={() => setForm(null)} onSave={saveNew} />}
-        {editing && <TxForm initial={editing} cats={cats} cards={cards} goals={goalsView} onAddCat={addCat} onDeleteCat={deleteCat} onSetIcon={setCatIcon} onClose={() => setEditing(null)}
+        {form && <TxForm preset={form} cats={cats} incomeCats={incomeCats} cards={cards} goals={goalsView} onAddCat={addCat} onDeleteCat={deleteCat} onSetIcon={setCatIcon} onClose={() => setForm(null)} onSave={saveNew} />}
+        {editing && <TxForm initial={editing} cats={cats} incomeCats={incomeCats} cards={cards} goals={goalsView} onAddCat={addCat} onDeleteCat={deleteCat} onSetIcon={setCatIcon} onClose={() => setEditing(null)}
           onDelete={() => { if (confirm("Delete this transaction?")) { setTxs((p) => p.filter((x) => x.id !== editing.id)); setEditing(null); } }}
           onSave={(t) => { setTxs((p) => p.map((x) => (x.id === editing.id ? { ...x, ...t, date: fmtDate(t.ts) } : x))); setEditing(null); }} />}
 
@@ -1259,10 +1262,14 @@ function Picker({ label, options, value, onChange }: { label: string; options: [
 }
 
 type TxInput = Omit<Tx, "id" | "date">;
-function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onDeleteCat, onSetIcon, onClose, onSave }: { initial?: Tx; preset?: Partial<Tx>; onDelete?: () => void; cats: string[]; cards: Card[]; goals: Goal[]; onAddCat: (c: string, icon?: string) => void; onDeleteCat: (c: string) => boolean; onSetIcon: (c: string, icon: string) => void; onClose: () => void; onSave: (t: TxInput) => void }) {
+function TxForm({ initial, preset, onDelete, cats, incomeCats = [], cards, goals, onAddCat, onDeleteCat, onSetIcon, onClose, onSave }: { initial?: Tx; preset?: Partial<Tx>; onDelete?: () => void; cats: string[]; incomeCats?: string[]; cards: Card[]; goals: Goal[]; onAddCat: (c: string, icon?: string) => void; onDeleteCat: (c: string) => boolean; onSetIcon: (c: string, icon: string) => void; onClose: () => void; onSave: (t: TxInput) => void }) {
   const base: Partial<Tx> = initial ?? preset ?? {};
   const debtCats = new Set(cards.map(payCatOf));
-  const listFor = (k: Kind) => (k === "Pemasukan" ? ["Gaji", WITHDRAW, ...cats.filter((c) => c !== "Gaji" && c !== "Tabungan" && !debtCats.has(c))] : cats);
+  // Pemasukan hanya menampilkan kategori pemasukan (bukan pos pengeluaran seperti Mba/SPP)
+  const [extraIncomeCats, setExtraIncomeCats] = useState<string[]>([]);
+  const listFor = (k: Kind) => (k === "Pemasukan"
+    ? [...new Set(["Gaji", WITHDRAW, ...incomeCats, ...extraIncomeCats, ...(base.kind === "Pemasukan" && base.cat ? [base.cat] : [])])].filter((c) => c !== "Tabungan" && !debtCats.has(c))
+    : cats);
   // Tanggal transaksi: hari ini untuk catatan baru; bisa diubah ke tanggal lain
   const [dateStr, setDateStr] = useState(() => toInput(new Date(base.ts ?? Date.now())));
   const [amount, setAmount] = useState(base.amount ? String(base.amount) : "");
@@ -1351,7 +1358,7 @@ function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onDel
         <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (optional)" className="w-full rounded-xl border px-3.5 py-2.5 text-sm" />
         <div><p className="text-xs text-muted-foreground mb-1">Type</p>
           <div className="grid grid-cols-2 gap-2">{(["Pengeluaran", "Pemasukan"] as const).map((k) => (
-            <button type="button" key={k} onClick={() => { setKind(k); const l = listFor(k); if (!l.includes(cat)) setCat(l[0] ?? ""); }} className={pill(kind === k)}>{KIND_LABEL[k]}</button>
+            <button type="button" key={k} onClick={() => { if (k === kind) return; setKind(k); const l = listFor(k); setCat(k === "Pemasukan" ? "Gaji" : (l.includes(cat) && k === base.kind ? cat : l[0] ?? "")); }} className={pill(kind === k)}>{KIND_LABEL[k]}</button>
           ))}</div></div>
         <div>
           <div className="flex items-center justify-between mb-1">
@@ -1378,7 +1385,7 @@ function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onDel
           <div className="mt-2 flex gap-2">
             <button type="button" onClick={() => setIconFor(iconFor === "__new" ? null : "__new")} aria-label="Choose icon for new category" className="shrink-0 w-11 rounded-xl border text-lg">{newIcon}</button>
             <input value={newCat} onChange={(e) => setNewCat(e.target.value)} placeholder="New category…" className="flex-1 min-w-0 rounded-xl border px-3 py-2 text-sm" />
-            <button type="button" onClick={() => { const c = newCat.trim(); if (!c) return; if (!cats.includes(c)) onAddCat(c, newIcon === "🏷️" ? undefined : newIcon); else if (newIcon !== "🏷️") onSetIcon(c, newIcon); setCat(c); setNewCat(""); setNewIcon("🏷️"); setIconFor(null); }} className="rounded-xl border px-3 text-sm font-medium">+ Add</button>
+            <button type="button" onClick={() => { const c = newCat.trim(); if (!c) return; if (!cats.includes(c)) onAddCat(c, newIcon === "🏷️" ? undefined : newIcon); else if (newIcon !== "🏷️") onSetIcon(c, newIcon); if (kind === "Pemasukan") setExtraIncomeCats((p) => [...p, c]); setCat(c); setNewCat(""); setNewIcon("🏷️"); setIconFor(null); }} className="rounded-xl border px-3 text-sm font-medium">+ Add</button>
           </div>
           {iconFor === "__new" && (
             <div className="mt-2"><IconPicker title="Icon for the new category" value={newIcon} onClose={() => setIconFor(null)} onPick={(ic) => { setNewIcon(ic); setIconFor(null); }} /></div>
@@ -1646,6 +1653,7 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
   // pemasukan di luar rencana (selain gaji) dalam periode masing-masing anggota
   const extraIncTx = txs.filter((t) => isExtraIncome(t) && inP(t, periodOfMember(t.by))).sort((a, b) => b.ts - a.ts);
   const [unbOpen, setUnbOpen] = useState<Member | null>(null);
+  const [incOpen, setIncOpen] = useState<Member | null>(null);
   /** Jadikan kategori tanpa anggaran sebagai pos anggaran baru */
   const makeBudget = (cat: string, total: number, owner: Member) => {
     if (budgets.some((b) => b.name === cat)) return;
@@ -1714,6 +1722,41 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
               )}
               <p className="text-[10px] text-muted-foreground">Salary estimate: {e.label} · {e.count} budget item{e.count === 1 ? "" : "s"}</p>
               <PlanTable income={e.income} alloc={e.alloc} actualInc={e.actualInc} extraInc={e.extraInc} used={e.used} unbudgeted={e.unbudgeted} />
+              {(() => {
+                // rincian pemasukan yang dihitung untuk anggota ini (agar mudah dicek)
+                const incs = txs.filter((t) => isRealIncome(t) && t.by === e.m && inP(t, e.per)).sort((a, b) => b.ts - a.ts);
+                return (
+                  <div>
+                    <button onClick={() => setIncOpen(incOpen === e.m ? null : e.m)} className="text-[11px] font-medium text-primary">
+                      {incOpen === e.m ? "▾ Hide" : "▸ Show"} income counted ({incs.length}) · {rp(e.actualInc + e.extraInc)}
+                    </button>
+                    {incOpen === e.m && (
+                      <div className="mt-1.5 rounded-lg border bg-card p-2.5 space-y-1.5">
+                        {incs.length === 0 ? (
+                          <p className="text-[11px] text-muted-foreground">No income recorded by {ml(e.m)} in {e.per.label}.</p>
+                        ) : (
+                          <ul className="text-xs divide-y">
+                            {incs.map((t) => (
+                              <li key={t.id} onClick={() => onEdit(t)} title="Tap to edit" className="py-1.5 flex justify-between gap-2 cursor-pointer hover:bg-muted/50">
+                                <span className="min-w-0 flex flex-wrap items-center gap-1">
+                                  <span className="text-muted-foreground">{fmtDate(t.ts)}</span>
+                                  <span className="font-medium">{t.note || cl(t.cat)}</span>
+                                  <span className="text-muted-foreground">· {cl(t.cat)}</span>
+                                  <span className={`rounded-full px-1.5 py-px text-[10px] font-semibold ${isSalary(t) ? "bg-income/15 text-income" : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"}`}>{isSalary(t) ? "salary" : "unbudgeted"}</span>
+                                </span>
+                                <span className="shrink-0 font-semibold text-income">+{rp(t.amount)}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        <p className="text-[10px] text-muted-foreground leading-snug">
+                          Counted here: income <b className="text-foreground">recorded by {ml(e.m)}</b> dated within <b className="text-foreground">{e.per.label}</b>. Categories containing “gaji” or “salary” count as salary; others as unbudgeted. Income recorded by another member counts for that member — tap a row to fix it.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {back > 0 && (
                 <div className="rounded-lg border bg-background p-2.5 space-y-2">
                   <p className="text-xs font-semibold">📝 Review & lessons for next period</p>
