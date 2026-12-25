@@ -1407,7 +1407,14 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
   };
   const totNet = tot.income - tot.alloc;
   const daysInMonth = new Date(nowD.getFullYear(), nowD.getMonth() + 1, 0).getDate();
-  const noBudget = [...new Set(thisMonth.map((t) => t.cat))].filter((c) => !budgets.some((b) => b.name === c));
+  // pengeluaran bulan ini di kategori yang tidak punya pos anggaran
+  const unbudgetedTx = thisMonth.filter((t) => !budgets.some((b) => b.name === t.cat));
+  const [unbOpen, setUnbOpen] = useState<Member | null>(null);
+  /** Jadikan kategori tanpa anggaran sebagai pos anggaran baru */
+  const makeBudget = (cat: string, total: number, owner: Member) => {
+    if (budgets.some((b) => b.name === cat)) return;
+    setBudgets((p) => [...p, { id: Date.now(), name: cat, amount: Math.max(50000, Math.ceil(total / 50000) * 50000), owner }]);
+  };
   return (
     <main className="px-5 space-y-4">
       <section className="rounded-3xl bg-hero text-primary-foreground p-5 shadow-lg">
@@ -1442,6 +1449,14 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
               )}
               <p className="text-[10px] text-muted-foreground">Estimasi pemasukan {e.label} · {e.count} pos anggaran</p>
               <PlanTable income={e.income} alloc={e.alloc} actualInc={e.actualInc} used={e.used} unbudgeted={e.unbudgeted} />
+              {e.unbudgeted > 0 && (
+                <div>
+                  <button onClick={() => setUnbOpen(unbOpen === e.m ? null : e.m)} className="text-[11px] font-medium text-primary">
+                    {unbOpen === e.m ? "▾ Tutup" : "▸ Lihat"} rincian keluar tanpa anggaran ({rp(e.unbudgeted)})
+                  </button>
+                  {unbOpen === e.m && <div className="mt-1.5"><UnbudgetedList items={unbudgetedTx.filter((t) => t.by === e.m)} cards={cards} goals={goals} onEdit={onEdit} onMakeBudget={makeBudget} /></div>}
+                </div>
+              )}
               <div>
                 <div className="h-1.5 rounded-full bg-muted overflow-hidden"><div className={`h-full ${e.used > e.alloc ? "bg-destructive" : usedPct >= 85 ? "bg-amber-500" : "bg-income"}`} style={{ width: `${usedPct}%` }} /></div>
                 <p className={`mt-1 text-[10px] ${e.used > e.alloc ? "text-destructive" : "text-muted-foreground"}`}>
@@ -1472,8 +1487,15 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
         ))}
       </div>
       <p className="text-[11px] text-muted-foreground">Terisi otomatis dari transaksi bulan ini. Belanja pakai kartu masuk ke kategorinya, pelunasan tagihan ke pos Kartu Kredit, setoran target ke pos Tabungan.</p>
-      {noBudget.length > 0 && (
-        <p className="rounded-xl border border-amber-400/60 bg-amber-50 dark:bg-amber-950/20 p-2.5 text-[11px]">⚠️ Ada pengeluaran tanpa pos anggaran: <b>{noBudget.join(", ")}</b> ({rp(noBudget.reduce((s, c) => s + spent(c), 0))}). Tambahkan posnya di bawah agar terpantau.</p>
+      {unbudgetedTx.length > 0 && (
+        <section className="rounded-2xl border border-amber-400/60 bg-amber-50/60 dark:bg-amber-950/20 p-3 space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="font-semibold text-sm">🧾 Pengeluaran Tanpa Anggaran</h3>
+            <span className="text-sm font-bold text-destructive whitespace-nowrap">{rp(unbudgetedTx.reduce((s, t) => s + t.amount, 0))}</span>
+          </div>
+          <p className="text-[11px] text-muted-foreground">Bulan ini · {unbudgetedTx.length} transaksi di kategori yang belum punya pos anggaran. Ketuk kategori untuk melihat transaksinya.</p>
+          <UnbudgetedList items={unbudgetedTx} cards={cards} goals={goals} onEdit={onEdit} onMakeBudget={makeBudget} />
+        </section>
       )}
       <ul className="space-y-2">
         {shownB.length === 0 && <li className="py-4 text-center text-sm text-muted-foreground">Belum ada pos untuk {who}.</li>}
@@ -1525,11 +1547,11 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
           );
         })}
       </ul>
-      {extraCats.length > 0 && (
+      {extraCats.some((r) => !budgets.some((b) => b.name === r.name)) && (
         <section className="rounded-2xl border p-3 space-y-2">
           <p className="font-semibold text-sm">Kategori lain (tanpa anggaran)</p>
           <ul className="space-y-1.5">
-            {extraCats.map((r) => (
+            {extraCats.filter((r) => !budgets.some((b) => b.name === r.name)).map((r) => (
               <li key={r.id}>
                 <div className="flex items-center gap-2">
                   <button onClick={() => setIconFor(iconFor === r.name ? null : r.name)} aria-label={`Ganti simbol ${r.name}`} className="size-8 rounded-lg bg-muted grid place-items-center text-base">{ICON[r.name]}</button>
@@ -1558,6 +1580,60 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetIncome, onDe
         <button className="w-full rounded-xl bg-primary text-primary-foreground py-2 text-sm font-semibold">Tambah</button>
       </form>
     </main>
+  );
+}
+
+/** Rincian pengeluaran tanpa anggaran: dikelompokkan per kategori, bisa dibuka sampai tiap transaksi */
+function UnbudgetedList({ items, cards, goals, onEdit, onMakeBudget }: { items: Tx[]; cards: Card[]; goals: Goal[]; onEdit: (t: Tx) => void; onMakeBudget?: (cat: string, total: number, owner: Member) => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const map = new Map<string, Tx[]>();
+  items.forEach((t) => map.set(t.cat, [...(map.get(t.cat) ?? []), t]));
+  const groups = [...map.entries()].map(([cat, txs]) => {
+    const byWho = MEMBERS.map((m) => [m, txs.filter((t) => t.by === m).reduce((s, t) => s + t.amount, 0)] as const).filter(([, v]) => v > 0);
+    const top = [...byWho].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "Keluarga";
+    return { cat, txs: [...txs].sort((a, b) => b.ts - a.ts), total: txs.reduce((s, t) => s + t.amount, 0), byWho, top };
+  }).sort((a, b) => b.total - a.total);
+  if (!groups.length) return <p className="text-xs text-muted-foreground">Tidak ada pengeluaran tanpa anggaran bulan ini. 👍</p>;
+  return (
+    <ul className="space-y-1.5">
+      {groups.map((g) => (
+        <li key={g.cat} className="rounded-xl border bg-background">
+          <button onClick={() => setOpen(open === g.cat ? null : g.cat)} aria-expanded={open === g.cat} className="w-full p-2.5 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 text-left">
+            <span className="size-8 rounded-lg bg-muted grid place-items-center text-base">{ICON[g.cat]}</span>
+            <span className="min-w-0">
+              <span className="block text-sm font-medium truncate">{g.cat}</span>
+              <span className="block text-[10px] text-muted-foreground truncate">{g.txs.length} transaksi · {g.byWho.map(([m, v]) => `${m} ${short(v)}`).join(" · ")}</span>
+            </span>
+            <span className="text-right">
+              <span className="block text-sm font-semibold text-destructive whitespace-nowrap">{rp(g.total)}</span>
+              <span className="block text-[10px] text-primary">{open === g.cat ? "▾ tutup" : "▸ rincian"}</span>
+            </span>
+          </button>
+          {open === g.cat && (
+            <div className="border-t px-2.5 pb-2.5">
+              <ul className="text-xs divide-y">
+                {g.txs.map((t) => (
+                  <li key={t.id} onClick={() => onEdit(t)} title="Ketuk untuk ubah" className="py-2 flex justify-between gap-2 cursor-pointer hover:bg-muted/50">
+                    <span className="min-w-0 flex flex-wrap items-center gap-1">
+                      <span className="text-muted-foreground">{t.date}</span>
+                      <span className="font-medium">{t.note || t.cat}</span>
+                      <span className={`rounded-full px-1.5 py-px text-[10px] font-semibold text-primary-foreground ${memberBg(t.by)}`}>{t.by}</span>
+                      <TxTags t={t} cards={cards} goals={goals} />
+                    </span>
+                    <span className="shrink-0 font-semibold">{rp(t.amount)}</span>
+                  </li>
+                ))}
+              </ul>
+              {onMakeBudget && (
+                <button onClick={() => onMakeBudget(g.cat, g.total, g.top)} className="mt-2 w-full rounded-lg border py-1.5 text-xs font-semibold text-primary">
+                  + Jadikan pos anggaran {g.top} ({rp(Math.max(50000, Math.ceil(g.total / 50000) * 50000))}/bulan)
+                </button>
+              )}
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 
