@@ -868,6 +868,7 @@ function Index() {
 
   // ---- Konfirmasi keluar: tombol kembali HP & menutup tab ----
   const [exitAsk, setExitAsk] = useState(false);
+  const [addReq, setAddReq] = useState(0); // sinyal "buka lembar tambah" untuk menu Budget, Debts, Savings
   const [signOutAsk, setSignOutAsk] = useState(false);
   const navRef = useRef({ form, editing, tab });
   navRef.current = { form, editing, tab };
@@ -880,7 +881,8 @@ function Index() {
       const cur = navRef.current;
       history.pushState({ dkGuard: true }, "");
       // tombol kembali: tutup lembar dulu, lalu kembali ke Transaksi, baru tanya keluar
-      if (cur.form) setForm(null);
+      if (sheetStack.length) sheetStack[sheetStack.length - 1]?.();
+      else if (cur.form) setForm(null);
       else if (cur.editing) setEditing(null);
       else if (cur.tab !== "beranda") setTab("beranda");
       else setExitAsk(true);
@@ -893,6 +895,8 @@ function Index() {
   }, []);
 
   const TAB_TITLE = { beranda: "Transactions", anggaran: "Budget", kartu: "Debts", tabungan: "Savings", analisis: "Insights" } as const;
+  /** Aksi tombol + per menu (Insights hanya untuk dibaca, jadi tanpa tombol) */
+  const FAB_LABEL: Partial<Record<keyof typeof TAB_TITLE, string>> = { beranda: "Transaction", anggaran: "Budget item", kartu: "Debt", tabungan: "Savings goal" };
   const hour = nowD.getHours();
   const greeting = hour < 11 ? "Good morning" : hour < 15 ? "Good afternoon" : hour < 19 ? "Good evening" : "Good night";
 
@@ -979,11 +983,24 @@ function Index() {
         ) : tab === "analisis" ? (
           <Analysis txs={txs} budgets={budgets} goals={goalsView} cards={cards} />
         ) : tab === "anggaran" ? (
-          <Budgets budgets={budgets} setBudgets={setBudgets} extraCats={extraCatRows.filter(isCatRow)} incomeRows={incomeRows} onSetMember={setMember} onDeleteCat={deleteCat} onSetIcon={setCatIcon} txs={txs} cards={cards} goals={goals} onAdd={(cat) => setForm({ kind: "Pengeluaran", cat })} onEdit={setEditing} />
+          <Budgets budgets={budgets} setBudgets={setBudgets} extraCats={extraCatRows.filter(isCatRow)} incomeRows={incomeRows} onSetMember={setMember} onDeleteCat={deleteCat} onSetIcon={setCatIcon} txs={txs} cards={cards} goals={goals} onAdd={(cat) => setForm({ kind: "Pengeluaran", cat })} onEdit={setEditing} addSignal={addReq} />
         ) : tab === "kartu" ? (
-          <Debts cards={cards} setCards={setCards} txs={txs} setTxs={setTxs} onAdd={(id) => setForm({ kind: "Pengeluaran", viaCard: id })} onEdit={setEditing} />
+          <Debts cards={cards} setCards={setCards} txs={txs} setTxs={setTxs} onAdd={(id) => setForm({ kind: "Pengeluaran", viaCard: id })} onEdit={setEditing} addSignal={addReq} />
         ) : (
-          <Goals goals={goals} setGoals={setGoals} txs={txs} setTxs={setTxs} onEdit={setEditing} />
+          <Goals goals={goals} setGoals={setGoals} txs={txs} setTxs={setTxs} onEdit={setEditing} addSignal={addReq} />
+        )}
+
+        {/* Tombol + yang mengikuti menu yang sedang dibuka */}
+        {FAB_LABEL[tab] && (
+          <div className="fixed inset-x-0 z-40 pointer-events-none bottom-[calc(env(safe-area-inset-bottom,0px)+84px)]">
+            <div className="mx-auto max-w-md px-4 flex justify-end">
+              <button key={tab} aria-label={`Add ${FAB_LABEL[tab]?.toLowerCase()}`} onClick={() => (tab === "beranda" ? setForm({}) : setAddReq((n) => n + 1))}
+                className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-hero text-primary-foreground pl-3.5 pr-4.5 py-3 text-sm font-semibold shadow-[0_12px_28px_-10px_rgb(79_70_229/0.75)] ring-1 ring-white/20 animate-[pop_.18s_ease-out]">
+                <UiIcon name="plus" className="size-5" />
+                {FAB_LABEL[tab]}
+              </button>
+            </div>
+          </div>
         )}
 
         {/* Menu bawah */}
@@ -997,13 +1014,6 @@ function Index() {
                   <span className="max-w-full truncate">{label}</span>
                 </button>
               ))}
-              {/* Tombol tambah: bagian dari menu, sejajar dengan menu lain */}
-              <span aria-hidden="true" className="mx-0.5 my-2 w-px shrink-0 bg-border" />
-              <button aria-label="Add transaction" onClick={() => setForm({})}
-                className="shrink-0 w-12 flex flex-col items-center justify-center gap-0.5 rounded-xl bg-hero text-primary-foreground text-[9px] min-[400px]:text-[10px] font-semibold shadow-[0_6px_16px_-6px_rgb(79_70_229/0.7)]">
-                <UiIcon name="plus" className="size-[22px]" />
-                Add
-              </button>
             </div>
           </div>
         </nav>
@@ -1024,6 +1034,33 @@ function Index() {
       </div>
     </div>
   );
+}
+
+/** Lembar yang sedang terbuka (paling atas di akhir) — tombol kembali HP menutupnya */
+const sheetStack: (() => void)[] = [];
+/** Lembar dari bawah untuk form tambah */
+function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  useEffect(() => {
+    sheetStack.push(onClose);
+    return () => { const i = sheetStack.lastIndexOf(onClose); if (i >= 0) sheetStack.splice(i, 1); };
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex items-end justify-center animate-[fade_.15s_ease-out]" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()} className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-[28px] bg-card px-5 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] space-y-4 shadow-2xl animate-[sheet_.2s_ease-out]">
+        <div className="mx-auto h-1.5 w-10 rounded-full bg-muted" />
+        <div className="flex justify-between items-center">
+          <h3 className="font-bold text-lg tracking-tight">{title}</h3>
+          <button type="button" onClick={onClose} className="rounded-full bg-muted px-3 py-1 text-xs font-semibold text-muted-foreground">Cancel</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+/** Buka lembar tambah setiap kali tombol + menu ini ditekan (abaikan nilai awal) */
+function useAddSignal(signal: number | undefined, open: () => void) {
+  const first = useRef(signal);
+  useEffect(() => { if (signal !== undefined && signal !== first.current) open(); }, [signal]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 /** Diisi oleh Index: keluar dari aplikasi setelah pengguna mengonfirmasi */
@@ -1400,7 +1437,10 @@ function TxForm({ initial, preset, onDelete, cats, cards, goals, onAddCat, onDel
   );
 }
 
-function Goals({ goals, setGoals, txs, setTxs, onEdit }: { goals: Goal[]; setGoals: React.Dispatch<React.SetStateAction<Goal[]>>; txs: Tx[]; setTxs: React.Dispatch<React.SetStateAction<Tx[]>>; onEdit: (t: Tx) => void }) {
+function Goals({ goals, setGoals, txs, setTxs, onEdit, addSignal }: { goals: Goal[]; setGoals: React.Dispatch<React.SetStateAction<Goal[]>>; txs: Tx[]; setTxs: React.Dispatch<React.SetStateAction<Tx[]>>; onEdit: (t: Tx) => void; addSignal?: number }) {
+  const [addOpen, setAddOpen] = useState(false);
+  const closeAdd = useCallback(() => setAddOpen(false), []);
+  useAddSignal(addSignal, () => setAddOpen(true));
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");
   const [edit, setEdit] = useState<number | null>(null);
@@ -1473,17 +1513,23 @@ function Goals({ goals, setGoals, txs, setTxs, onEdit }: { goals: Goal[]; setGoa
           </div>
         );
       })}
-      <form onSubmit={(e) => { e.preventDefault(); const t = Number(target.replace(/\D/g, "")); if (name && t > 0) { setGoals((g) => [...g, { id: Date.now(), name, target: t, saved: 0 }]); setName(""); setTarget(""); } }} className="rounded-2xl border border-dashed p-4 space-y-2">
-        <p className="font-semibold text-sm">New savings goal</p>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Goal name, e.g. New motorbike" className="w-full rounded-xl border px-3 py-2 text-sm" />
-        <input inputMode="numeric" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Target amount (Rp)" className="w-full rounded-xl border px-3 py-2 text-sm" />
-        <button className="w-full rounded-xl bg-primary text-primary-foreground py-2.5 text-sm font-semibold">Add goal</button>
-      </form>
+      {goals.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">No savings goals yet.<br /><span className="text-xs">Tap <b>+ Savings goal</b> to create one.</span></p>}
+      {addOpen && (
+        <Sheet title="New savings goal" onClose={closeAdd}>
+          <form onSubmit={(e) => { e.preventDefault(); const t = Number(target.replace(/\D/g, "")); if (name.trim() && t > 0) { setGoals((g) => [...g, { id: Date.now(), name: name.trim(), target: t, saved: 0 }]); setName(""); setTarget(""); setAddOpen(false); } }} className="space-y-3">
+            <label className="block"><span className="text-xs text-muted-foreground">Goal name</span>
+              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. New motorbike" className="mt-1 w-full rounded-xl border px-3.5 py-2.5 text-sm" /></label>
+            <label className="block"><span className="text-xs text-muted-foreground">Target amount</span>
+              <input inputMode="numeric" value={Number(target.replace(/\D/g, "")) ? Number(target.replace(/\D/g, "")).toLocaleString("id-ID") : ""} onChange={(e) => setTarget(e.target.value)} placeholder="Rp 0" className="mt-1 w-full rounded-xl border px-3.5 py-2.5 text-sm" /></label>
+            <button disabled={!name.trim() || !Number(target.replace(/\D/g, ""))} className="w-full rounded-2xl bg-hero text-primary-foreground py-3.5 font-semibold disabled:opacity-50">Add goal</button>
+          </form>
+        </Sheet>
+      )}
     </main>
   );
 }
 
-function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDeleteCat, onSetIcon, txs, cards, goals, onAdd, onEdit }: { budgets: Budget[]; setBudgets: React.Dispatch<React.SetStateAction<Budget[]>>; extraCats: CatRow[]; incomeRows: CatRow[]; onSetMember: (m: Member, patch: { amount?: number | null; startDay?: number | null }) => void; onDeleteCat: (c: string) => boolean; onSetIcon: (c: string, icon: string) => void; txs: Tx[]; cards: Card[]; goals: Goal[]; onAdd: (cat: string) => void; onEdit: (t: Tx) => void }) {
+function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDeleteCat, onSetIcon, txs, cards, goals, onAdd, onEdit, addSignal }: { addSignal?: number; budgets: Budget[]; setBudgets: React.Dispatch<React.SetStateAction<Budget[]>>; extraCats: CatRow[]; incomeRows: CatRow[]; onSetMember: (m: Member, patch: { amount?: number | null; startDay?: number | null }) => void; onDeleteCat: (c: string) => boolean; onSetIcon: (c: string, icon: string) => void; txs: Tx[]; cards: Card[]; goals: Goal[]; onAdd: (cat: string) => void; onEdit: (t: Tx) => void }) {
   const [name, setName] = useState("");
   const [amt, setAmt] = useState("");
   const [edit, setEdit] = useState<Budget | null>(null);
@@ -1491,6 +1537,9 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
   const [iconFor, setIconFor] = useState<string | null>(null); // nama kategori / "__new"
   const [newIcon, setNewIcon] = useState("🏷️");
   const [newOwner, setNewOwner] = useState<Member>("Keluarga");
+  const [addOpen, setAddOpen] = useState(false);
+  const closeAdd = useCallback(() => { setAddOpen(false); setIconFor(null); }, []);
+  useAddSignal(addSignal, () => setAddOpen(true));
   const [who, setWho] = useState<"Semua" | Member>("Semua");
   const [editInc, setEditInc] = useState<{ m: Member; v: string } | null>(null);
   // Anggaran itu bulanan → yang dihitung hanya pengeluaran bulan berjalan (tunai, pakai kartu, setoran tabungan, pelunasan kartu)
@@ -1820,20 +1869,27 @@ function Budgets({ budgets, setBudgets, extraCats, incomeRows, onSetMember, onDe
           </ul>
         </section>
       )}
-      <form onSubmit={(e) => { e.preventDefault(); const a = Number(amt.replace(/\D/g, "")); if (name.trim() && a > 0) { setBudgets((p) => [...p, { id: Date.now(), name: name.trim(), amount: a, icon: newIcon === "🏷️" ? undefined : newIcon, owner: newOwner }]); setName(""); setAmt(""); setNewIcon("🏷️"); setIconFor(null); } }} className="rounded-2xl border border-dashed p-4 space-y-2">
-        <p className="font-semibold text-sm">New budget item / category</p>
-        <div className="flex gap-2">
-          <button type="button" onClick={() => setIconFor(iconFor === "__new" ? null : "__new")} aria-label="Choose icon for new budget item" className="shrink-0 w-11 rounded-xl border text-lg">{newIcon}</button>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nama, mis. Servis Mobil" className="flex-1 min-w-0 rounded-xl border px-3 py-2 text-sm" />
-        </div>
-        {iconFor === "__new" && <IconPicker title="Icon for the new budget item" value={newIcon} onClose={() => setIconFor(null)} onPick={(ic) => { setNewIcon(ic); setIconFor(null); }} />}
-        <input inputMode="numeric" value={amt} onChange={(e) => setAmt(e.target.value)} placeholder="Monthly budget (Rp)" className="w-full rounded-xl border px-3 py-2 text-sm" />
-        <div>
-          <p className="text-[11px] text-muted-foreground mb-1">Covered by</p>
-          <div className="grid grid-cols-3 gap-2">{MEMBERS.map((m) => <button type="button" key={m} onClick={() => setNewOwner(m)} className={`rounded-xl border py-1.5 text-xs font-medium ${newOwner === m ? "bg-primary text-primary-foreground border-primary" : ""}`}>{ml(m)}</button>)}</div>
-        </div>
-        <button className="w-full rounded-xl bg-primary text-primary-foreground py-2.5 text-sm font-semibold">Add</button>
-      </form>
+      {addOpen && (
+        <Sheet title="New budget item" onClose={closeAdd}>
+          <form onSubmit={(e) => { e.preventDefault(); const a = Number(amt.replace(/\D/g, "")); if (name.trim() && a > 0) { setBudgets((p) => [...p, { id: Date.now(), name: name.trim(), amount: a, icon: newIcon === "🏷️" ? undefined : newIcon, owner: newOwner }]); setName(""); setAmt(""); setNewIcon("🏷️"); setIconFor(null); setAddOpen(false); } }} className="space-y-3">
+            <div>
+              <span className="text-xs text-muted-foreground">Name & icon</span>
+              <div className="mt-1 flex gap-2">
+                <button type="button" onClick={() => setIconFor(iconFor === "__new" ? null : "__new")} aria-label="Choose icon for new budget item" className="shrink-0 w-12 rounded-xl border text-xl">{newIcon}</button>
+                <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Car service" aria-label="Budget item name" className="flex-1 min-w-0 rounded-xl border px-3.5 py-2.5 text-sm" />
+              </div>
+            </div>
+            {iconFor === "__new" && <IconPicker title="Icon for the new budget item" value={newIcon} onClose={() => setIconFor(null)} onPick={(ic) => { setNewIcon(ic); setIconFor(null); }} />}
+            <label className="block"><span className="text-xs text-muted-foreground">Monthly budget</span>
+              <input inputMode="numeric" value={Number(amt.replace(/\D/g, "")) ? Number(amt.replace(/\D/g, "")).toLocaleString("id-ID") : ""} onChange={(e) => setAmt(e.target.value)} placeholder="Rp 0" className="mt-1 w-full rounded-xl border px-3.5 py-2.5 text-sm" /></label>
+            <div>
+              <p className="text-xs text-muted-foreground mb-1">Covered by</p>
+              <div className="grid grid-cols-3 gap-2">{MEMBERS.map((m) => <button type="button" key={m} onClick={() => setNewOwner(m)} className={`rounded-xl border py-2 text-sm font-medium ${newOwner === m ? "bg-primary text-primary-foreground border-primary" : ""}`}>{ml(m)}</button>)}</div>
+            </div>
+            <button disabled={!name.trim() || !Number(amt.replace(/\D/g, ""))} className="w-full rounded-2xl bg-hero text-primary-foreground py-3.5 font-semibold disabled:opacity-50">Add budget item</button>
+          </form>
+        </Sheet>
+      )}
     </main>
   );
 }
@@ -2492,13 +2548,16 @@ const rateStr = (r?: number) => (r ? String(r) : "0");
 const parseRate = (v: string | number) => Math.max(0, Number(String(v).replace(",", ".").replace(/[^\d.]/g, "")) || 0);
 const roundUp50k = (v: number) => Math.ceil(v / 50000) * 50000;
 
-function Debts({ cards, setCards, txs, setTxs, onAdd, onEdit }: { cards: Card[]; setCards: React.Dispatch<React.SetStateAction<Card[]>>; txs: Tx[]; setTxs: React.Dispatch<React.SetStateAction<Tx[]>>; onAdd: (cardId: number) => void; onEdit: (t: Tx) => void }) {
+function Debts({ cards, setCards, txs, setTxs, onAdd, onEdit, addSignal }: { addSignal?: number; cards: Card[]; setCards: React.Dispatch<React.SetStateAction<Card[]>>; txs: Tx[]; setTxs: React.Dispatch<React.SetStateAction<Tx[]>>; onAdd: (cardId: number) => void; onEdit: (t: Tx) => void }) {
   const [perm, setPerm] = useState<NotificationPermission | "unsupported">("default");
   useEffect(() => { setPerm(typeof Notification === "undefined" ? "unsupported" : Notification.permission); }, []);
   const [pay, setPay] = useState<{ id: number; amt: string; by: Member; date: string } | null>(null);
   const [edit, setEdit] = useState<number | null>(null);
   const [newBill, setNewBill] = useState<number | null>(null);
   const [adding, setAdding] = useState<DebtKind | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const closeAdd = useCallback(() => { setAddOpen(false); setAdding(null); }, []);
+  useAddSignal(addSignal, () => { setAdding(null); setAddOpen(true); });
   const [iconFor, setIconFor] = useState<number | null>(null);
   const upd = (id: number, f: (c: Card) => Card) => setCards((p) => p.map((c) => (c.id === id ? f(c) : c)));
   const all = cards.map((c) => ({ c, st: debtStatus(c, txs) }));
@@ -2726,30 +2785,41 @@ function Debts({ cards, setCards, txs, setTxs, onAdd, onEdit }: { cards: Card[];
         );
       })}
 
-      {adding === "kartu" ? (
-        <EditBox fields={[["Card name", ""], ["Limit (Rp)", 0], ["Current statement (Rp)", 0], ["Due day (1–31)", 1], ["Planned payment per month (Rp) — 0 = pay in full", 0], ["Interest per month (%) — usually 1.75", "1.75"]]}
-          onCancel={() => setAdding(null)}
-          onSave={([n, l, b, d, ins, r]) => {
-            if (!String(n)) return;
-            setCards((p) => [...p, { id: Date.now(), kind: "kartu", name: String(n), limit: Number(l), bill: Number(b), unbilled: 0, dueDay: Math.min(31, Math.max(1, Number(d) || 1)), billSetAt: Date.now(), installment: Number(ins) || undefined, rate: parseRate(r ?? 0), remind }]);
-            setAdding(null);
-          }} />
-      ) : adding === "pinjaman" ? (
-        <>
-          <EditBox fields={[["Name (match the budget item, e.g. Cicilan Mobil)", ""], ["Remaining balance (Rp)", 0], ["Installment per month (Rp)", 0], ["Due day (1–31)", 1], ["Interest per month (%) — 0 for fixed installments", "0"]]}
-            onCancel={() => setAdding(null)}
-            onSave={([n, b, ins, d, r]) => {
-              if (!String(n)) return;
-              setCards((p) => [...p, { id: Date.now(), kind: "pinjaman", name: String(n), limit: 0, bill: Number(b), unbilled: 0, dueDay: Math.min(31, Math.max(1, Number(d) || 1)), billSetAt: Date.now(), installment: Number(ins) || undefined, rate: parseRate(r ?? 0), remind: { ...remind, days: [3, 0] } }]);
-              setAdding(null);
-            }} />
-          <p className="text-[11px] text-muted-foreground -mt-2">For fixed installments (car, motorbike, flat-rate mortgage): remaining balance = installment × months left, interest 0.</p>
-        </>
-      ) : (
-        <div className="grid grid-cols-2 gap-2">
-          <button onClick={() => setAdding("kartu")} className="rounded-2xl border border-dashed p-3 text-sm font-semibold">+ 💳 Credit card</button>
-          <button onClick={() => setAdding("pinjaman")} className="rounded-2xl border border-dashed p-3 text-sm font-semibold">+ 🏦 Loan / installment</button>
-        </div>
+      {cards.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No debts recorded. 🎉<br /><span className="text-xs">Tap <b>+ Debt</b> to add a credit card or loan.</span></p>}
+      {addOpen && (
+        <Sheet title={adding === "kartu" ? "New credit card" : adding === "pinjaman" ? "New loan / installment" : "New debt"} onClose={closeAdd}>
+          {adding === "kartu" ? (
+            <EditBox fields={[["Card name", ""], ["Limit (Rp)", 0], ["Current statement (Rp)", 0], ["Due day (1–31)", 1], ["Planned payment per month (Rp) — 0 = pay in full", 0], ["Interest per month (%) — usually 1.75", "1.75"]]}
+              onCancel={() => setAdding(null)}
+              onSave={([n, l, b, d, ins, r]) => {
+                if (!String(n)) return;
+                setCards((p) => [...p, { id: Date.now(), kind: "kartu", name: String(n), limit: Number(l), bill: Number(b), unbilled: 0, dueDay: Math.min(31, Math.max(1, Number(d) || 1)), billSetAt: Date.now(), installment: Number(ins) || undefined, rate: parseRate(r ?? 0), remind }]);
+                closeAdd();
+              }} />
+          ) : adding === "pinjaman" ? (
+            <>
+              <EditBox fields={[["Name (match the budget item, e.g. Cicilan Mobil)", ""], ["Remaining balance (Rp)", 0], ["Installment per month (Rp)", 0], ["Due day (1–31)", 1], ["Interest per month (%) — 0 for fixed installments", "0"]]}
+                onCancel={() => setAdding(null)}
+                onSave={([n, b, ins, d, r]) => {
+                  if (!String(n)) return;
+                  setCards((p) => [...p, { id: Date.now(), kind: "pinjaman", name: String(n), limit: 0, bill: Number(b), unbilled: 0, dueDay: Math.min(31, Math.max(1, Number(d) || 1)), billSetAt: Date.now(), installment: Number(ins) || undefined, rate: parseRate(r ?? 0), remind: { ...remind, days: [3, 0] } }]);
+                  closeAdd();
+                }} />
+              <p className="text-[11px] text-muted-foreground">For fixed installments (car, motorbike, flat-rate mortgage): remaining balance = installment × months left, interest 0.</p>
+            </>
+          ) : (
+            <div className="grid gap-2">
+              <p className="text-xs text-muted-foreground">What kind of debt?</p>
+              {([["kartu", "💳", "Credit card", "Limit, monthly statement, unbilled purchases"], ["pinjaman", "🏦", "Loan / installment", "Car, motorbike, mortgage, personal loan"]] as const).map(([k, ic, t, d]) => (
+                <button key={k} onClick={() => setAdding(k)} className="flex items-center gap-3 rounded-2xl border p-3.5 text-left hover:bg-muted/60">
+                  <span className="size-11 shrink-0 rounded-xl bg-muted grid place-items-center text-2xl">{ic}</span>
+                  <span className="min-w-0"><span className="block text-sm font-semibold">{t}</span><span className="block text-xs text-muted-foreground">{d}</span></span>
+                  <span className="ml-auto text-muted-foreground">›</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </Sheet>
       )}
 
       <p className="text-[11px] text-muted-foreground leading-relaxed">💡 Pay off the <b className="text-foreground">highest-interest</b> debt first (usually credit cards) while making minimum payments on the others. Pay credit cards in full each month to avoid interest.</p>
