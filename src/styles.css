@@ -1,44 +1,88 @@
 @import "tailwindcss";
 
-/* Warna aplikasi (terang) */
+/* ===== Family Wallet theme: calm, clean, comfortable ===== */
 @theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --color-page: #f4f5f9;          /* app background */
+  --color-card: #ffffff;          /* cards & sheets */
   --color-background: #ffffff;
-  --color-foreground: #0f172a;
-  --color-muted: #f1f5f9;
-  --color-muted-foreground: #64748b;
-  --color-border: #e2e8f0;
-  --color-primary: #4f46e5;
+  --color-foreground: #171a2b;
+  --color-muted: #f1f2f7;
+  --color-muted-foreground: #6b7088;
+  --color-border: #e8e9f1;
+  --color-input: #f3f4f8;
+  --color-primary: #5b55e6;
   --color-primary-foreground: #ffffff;
-  --color-destructive: #dc2626;
-  --color-income: #16a34a;
-  --color-suami: #2563eb;
-  --color-istri: #db2777;
-  --color-keluarga: #0d9488;
+  --color-destructive: #e2445c;
+  --color-income: #12a37a;
+  --color-keluarga: #14a39a;
+  --color-suami: #3b82f6;
+  --color-istri: #e2559a;
 }
 
-/* Mode gelap mengikuti pengaturan HP */
+/* Dark mode follows the phone setting */
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-background: #0f111a;
-    --color-foreground: #eceef5;
-    --color-muted: #1f2332;
-    --color-muted-foreground: #949cb2;
-    --color-border: #2d3244;
-    --color-primary: #8178ff;
-    --color-destructive: #f86262;
-    --color-income: #34d371;
+    --color-page: #0d0f17;
+    --color-card: #171a26;
+    --color-background: #171a26;
+    --color-foreground: #eceef6;
+    --color-muted: #222637;
+    --color-muted-foreground: #9399b2;
+    --color-border: #2a2f42;
+    --color-input: #1f2333;
+    --color-primary: #8b85ff;
+    --color-destructive: #f36b7f;
+    --color-income: #3fd19c;
     color-scheme: dark;
   }
 }
 
 @utility bg-hero {
-  background-image: linear-gradient(135deg, #4f46e5, #7c3aed);
+  background-image: radial-gradient(120% 140% at 100% 0%, #8b7cf6 0%, transparent 55%), linear-gradient(135deg, #5b55e6 0%, #7a5af0 100%);
 }
+
+@keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+@keyframes pop { from { opacity: 0; transform: scale(.96) translateY(6px) } to { opacity: 1; transform: none } }
+@keyframes sheet { from { transform: translateY(24px); opacity: .6 } to { transform: none; opacity: 1 } }
 
 @layer base {
   *, ::before, ::after { border-color: var(--color-border); }
-  html, body { background: color-mix(in srgb, var(--color-muted) 40%, transparent); color: var(--color-foreground); }
-  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
-  button, label[for], input[type="file"] + * { cursor: pointer; }
+  html, body { background: var(--color-page); color: var(--color-foreground); }
+  body { font-family: var(--font-sans); -webkit-tap-highlight-color: transparent; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+  button, label[for], summary { cursor: pointer; }
   button:disabled { cursor: not-allowed; }
+  button { transition: background-color .15s, color .15s, box-shadow .15s, transform .1s; }
+  button:active:not(:disabled) { transform: scale(.98); }
+  :focus-visible { outline: 2px solid color-mix(in srgb, var(--color-primary) 60%, transparent); outline-offset: 2px; }
+  ::selection { background: color-mix(in srgb, var(--color-primary) 25%, transparent); }
 }
+
+@layer components {
+  /* Cards: white surface, hairline border, soft shadow */
+  .rounded-2xl.border, .rounded-3xl.border {
+    background-color: var(--color-card);
+    border-color: var(--color-border);
+    box-shadow: 0 1px 2px rgb(15 23 42 / .03), 0 6px 20px -12px rgb(15 23 42 / .12);
+  }
+  /* Inner boxes */
+  .rounded-xl.border { border-color: var(--color-border); }
+
+  /* Inputs: soft filled fields */
+  input.border:not([type="checkbox"]):not([type="file"]), select.border, textarea.border {
+    background-color: var(--color-input);
+    border-color: transparent;
+    transition: border-color .15s, box-shadow .15s, background-color .15s;
+  }
+  input.border:not([type="checkbox"]):not([type="file"]):focus, select.border:focus, textarea.border:focus {
+    outline: none;
+    background-color: var(--color-card);
+    border-color: color-mix(in srgb, var(--color-primary) 55%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-primary) 14%, transparent);
+  }
+  input::placeholder { color: color-mix(in srgb, var(--color-muted-foreground) 75%, transparent); }
+  details > summary { list-style: none; }
+  details > summary::-webkit-details-marker { display: none; }
+}
+
+.outline-hidden { outline: none; }
