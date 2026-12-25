@@ -986,23 +986,24 @@ function Index() {
           <Goals goals={goals} setGoals={setGoals} txs={txs} setTxs={setTxs} onEdit={setEditing} />
         )}
 
-        {tab !== "analisis" && (
-          <button aria-label="Add transaction" onClick={() => setForm({})} className="fixed z-40 right-[max(1.25rem,calc(50vw-14rem+1.25rem))] bottom-[calc(env(safe-area-inset-bottom,0px)+92px)] size-14 rounded-2xl bg-hero text-primary-foreground shadow-[0_10px_24px_-8px_rgb(79_70_229/0.7)] grid place-items-center active:scale-95 transition">
-            <UiIcon name="plus" className="size-7" />
-          </button>
-        )}
-
         {/* Menu bawah */}
         <nav className="fixed bottom-0 inset-x-0 z-40 pointer-events-none">
-          <div className="mx-auto max-w-md px-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)] pointer-events-auto">
-            <div className="grid grid-cols-5 rounded-2xl bg-card/95 backdrop-blur-md ring-1 ring-border shadow-[0_8px_30px_-10px_rgb(15_23_42/0.25)] p-1.5">
+          <div className="mx-auto max-w-md px-2.5 pb-[calc(env(safe-area-inset-bottom,0px)+10px)] pointer-events-auto">
+            <div className="flex items-stretch gap-0.5 rounded-2xl bg-card/95 backdrop-blur-md ring-1 ring-border shadow-[0_8px_30px_-10px_rgb(15_23_42/0.25)] p-1">
               {([["beranda", "Transactions", "list"], ["anggaran", "Budget", "pie"], ["kartu", "Debts", "card"], ["tabungan", "Savings", "piggy"], ["analisis", "Insights", "chart"]] as const).map(([t, label, icon]) => (
                 <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined}
-                  className={`flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition ${tab === t ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}>
+                  className={`${t === "beranda" ? "flex-[1.3]" : "flex-1"} min-w-0 flex flex-col items-center gap-0.5 rounded-xl px-0.5 py-1.5 text-[9px] min-[400px]:text-[10px] font-medium tracking-tight transition ${tab === t ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}>
                   <UiIcon name={icon} className="size-[22px]" />
-                  {label}
+                  <span className="max-w-full truncate">{label}</span>
                 </button>
               ))}
+              {/* Tombol tambah: bagian dari menu, sejajar dengan menu lain */}
+              <span aria-hidden="true" className="mx-0.5 my-2 w-px shrink-0 bg-border" />
+              <button aria-label="Add transaction" onClick={() => setForm({})}
+                className="shrink-0 w-12 flex flex-col items-center justify-center gap-0.5 rounded-xl bg-hero text-primary-foreground text-[9px] min-[400px]:text-[10px] font-semibold shadow-[0_6px_16px_-6px_rgb(79_70_229/0.7)]">
+                <UiIcon name="plus" className="size-[22px]" />
+                Add
+              </button>
             </div>
           </div>
         </nav>
